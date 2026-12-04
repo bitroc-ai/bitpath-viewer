@@ -121,6 +121,7 @@ def main():
     args = parser.parse_args()
     for path in (args.library_dir, args.notices):
         path.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ROOT / "LICENSE", args.notices / "BitPath-Viewer-LICENSE.txt")
     stage_native(args.platform, args.library_dir, args.notices)
     stage_rust(args.target, args.notices)
     shutil.copyfile(ROOT / "assets" / "OFL-NotoSansCJK.txt", args.notices / "OFL-NotoSansCJK.txt")

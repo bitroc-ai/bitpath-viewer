@@ -2,6 +2,7 @@
 name = "bitpath-viewer"
 version = "0.2.0"
 edition = "2024"
+license = "MIT"
 description = "Offline desktop viewer for whole-slide images and DICOM"
 
 [build-dependencies]
