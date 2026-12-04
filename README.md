@@ -2,7 +2,7 @@
 
 BitPath Viewer is a read-only desktop app for whole-slide images (WSI), grayscale DICOM studies, and ordinary image files. It decodes and renders local files on macOS and Windows. The packaged app runs offline.
 
-![BitPath Viewer displaying a tissue image with file details and PNG mask controls in the sidebar](web/viewer.webp)
+![BitPath Viewer in English showing an Aperio slide, image metadata, and the slide navigator](assets/viewer-en.webp)
 
 ## Run from source
 
