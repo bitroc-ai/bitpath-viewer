@@ -48,3 +48,20 @@ cargo run --locked -- --inspect /path/to/image-or-study
 - WSI 的文件后缀用于选择器提示，实际按内容探测。OpenSlide 负责厂商格式，TIFF 后备读取器按 tile 或 strip 读普通 TIFF 和 BigTIFF，KFB/SXS 根据索引和实际图块编码解码。载入超大单层切片时，先显示有界采样预览，放大后逐块读取原图。
 - DICOM 支持单文件和递归检查目录。能读取灰阶 1、8、16 位分配像素。每次保留当前对象和少量相邻解码帧。单对象上限为 384 MiB，单帧上限为 16,777,216 像素。几何不足时在信息面板显示回退排序依据。未知传输语法在可读头部情况下列出原 UID，解码时显示原因。
 - 当前实现浏览原始采集平面。真实样本、参考查看器对照和干净系统验收见 [验证记录](docs/验证记录.md)。第三方依赖见 [第三方组件](docs/第三方组件.md)。
+
+## 客户端下载站与 tag 发布
+
+网站源文件在 `web/`。用 `python3 web/build.py` 生成本地预览，打开 `dist/site/index.html` 即可。预览模式显示产品界面与三个平台卡片，发布时才写入下载链接。
+
+首次发布前，在仓库 **Settings → Pages → Build and deployment → Source** 选择 **GitHub Actions**。如果 `github-pages` 环境限制部署来源，请在该环境的部署规则中允许版本 tag `v*`。私有仓库需使用支持私有仓库 Pages 的 GitHub 方案。
+
+选择公开可访问的 Pages 站点。安装包和页面一起发布，访客可以直接下载，仓库源码仍按仓库自身权限访问。站点保留本次发布的三个安装包。
+
+发布采用 `v主版本.次版本.补丁版本`。先提交代码，确保 `Cargo.toml` 和 `Cargo.lock` 中的项目版本已同步，再为该提交创建并推送同版本的新 tag。例如发布 0.2.0 时运行：
+
+```sh
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+Actions 从该 tag 构建 Apple Silicon DMG、Intel Mac DMG 和 Windows x64 EXE，并挂载或安装最终产物做冒烟测试。三个包均通过后，工作流将它们复制到站点的 `downloads/<tag>/` 目录，随后将页面与安装包一起部署。普通分支提交、PR 和手动打包仅执行 CI。失败后可在原 Actions run 中重试失败的任务。
