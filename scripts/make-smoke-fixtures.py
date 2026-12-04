@@ -215,6 +215,25 @@ def write_kfb(out, extension, codec, compression):
     (out / ("tiles." + extension)).write_bytes(header + table + payload)
 
 
+def write_rasters(out):
+    exif = Image.Exif()
+    exif[274] = 6
+    Image.new("RGB", (3, 2), "white").save(out / "rotated.jpeg", exif=exif)
+    rgba = Image.new("RGBA", (3, 1), (1, 2, 3, 128))
+    rgba.save(out / "rgba.webp", lossless=True)
+    rgba.save(out / "rgba.png")
+    for value in (1, 255, 256, 65535, 258):
+        dtype = np.uint8 if value <= 255 else np.uint16
+        Image.fromarray(np.array([[0, value, 0]], dtype=dtype)).save(out / f"id-{value}.png")
+    packed = Image.new("1", (11, 3))
+    packed.putpixel((5, 1), 1)
+    packed.save(out / "packed.png")
+    indexed = Image.new("P", (3, 1))
+    indexed.putpalette([17, 17, 17] * 4)
+    indexed.putdata([0, 3, 2])
+    indexed.save(out / "indexed.png", bits=2)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
@@ -223,6 +242,7 @@ def main():
     out = args.directory
     out.mkdir(parents=True, exist_ok=True)
     write_ct(out / "ct-series")
+    write_rasters(out)
     write_dx(out)
     write_zero_vr(out)
     write_mr(out)

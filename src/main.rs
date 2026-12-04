@@ -6,6 +6,8 @@
 mod app;
 mod dicom;
 mod i18n;
+mod navigator;
+mod raster;
 mod render;
 mod source;
 mod theme;

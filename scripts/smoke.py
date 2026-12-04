@@ -31,6 +31,13 @@ def main():
     args = parser.parse_args()
     root = args.fixture_dir
     exe = args.executable
+    run(exe, root / "rotated.jpeg", ["Jpeg · 2 × 3", "Stored dimensions: 3 × 2 px", "EXIF orientation:", "Display dimensions: 2 × 3 px"])
+    run(exe, root / "rgba.webp", ["WebP", "RGBA [1, 2, 3, 128]", "Decoded pixels: Rgba8"])
+    run(exe, root / "rgba.png", ["RGBA [1, 2, 3, 128]", "Aura ID 258 class 3"])
+    for value in (1, 255, 256, 65535, 258):
+        run(exe, root / f"id-{value}.png", [f"value {value}", f"Sample depth: {8 if value <= 255 else 16} bit", f"Sample range: 0 – {value}"])
+    run(exe, root / "indexed.png", ["RGBA [17, 17, 17, 255]", "value 3", "Pixel type: Indexed", "Sample depth: 2 bit", "Palette entries: 4", "Distinct values: 3"])
+    run(exe, root / "packed.png", ["center (5, 1)", "value 1", "Sample depth: 1 bit", "Sample range: 0 – 1"])
     run(exe, root / "ct-series", ["frame 1/3", "[-1792.0, -258.0] HU", "frame 2/3", "[-1592.0, -58.0] HU", "frame 3/3", "[-1392.0, 142.0] HU"])
     run(exe, root / "mr-enhanced.dcm", ["时相 1", "frame 1/4", "[108.0, 108.0]", "时相 2", "frame 1/4", "[409.0, 409.0]", "frame 4/4", "[415.0, 415.0]"])
     run(exe, root / "dx-zero-vr", ["DX", "32 × 32", "12 bits", "[0.0, 1023.0]"])

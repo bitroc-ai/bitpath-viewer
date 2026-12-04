@@ -41,6 +41,7 @@ pub enum Plan {
 }
 
 enum Document {
+    Raster(crate::raster::Raster),
     Slide(wsi::Slide),
     Exam(Arc<dicom::Catalog>),
 }
@@ -63,6 +64,9 @@ fn open_document(path: &Path, cancelled: impl Fn() -> bool) -> Result<Document> 
     }
     if let Some(slide) = wsi::Slide::probe(path)? {
         return Ok(Document::Slide(slide));
+    }
+    if let Some(image) = crate::raster::open(path)? {
+        return Ok(Document::Raster(image));
     }
     dicom::catalog(path, cancelled)
         .map(|exam| Document::Exam(Arc::new(exam)))
@@ -87,6 +91,7 @@ pub struct Ticket {
 }
 
 pub enum Event {
+    Raster(crate::raster::Raster),
     Slide(wsi::Info),
     Exam(Arc<dicom::Catalog>),
     Preview(Result<RgbaImage>),
@@ -133,11 +138,11 @@ impl Worker {
         Self { inbox, events }
     }
 
-    pub fn open(&self, path: PathBuf) -> Ticket {
+    pub fn set_source(&self, path: Option<PathBuf>) -> Ticket {
         let mut pending = self.inbox.latest.lock().unwrap();
         pending.ticket.source += 1;
         pending.ticket.view = 0;
-        pending.path = Some(path);
+        pending.path = path;
         pending.plan = None;
         self.inbox.ready.notify_one();
         pending.ticket
@@ -160,6 +165,7 @@ impl Drop for Worker {
 }
 
 fn run(inbox: &Inbox, tx: &mpsc::SyncSender<(Ticket, Event)>, ctx: &egui::Context) {
+    let mut current_source = 0;
     let mut doc = None;
     let mut frames = FrameCache::default();
     loop {
@@ -168,7 +174,7 @@ fn run(inbox: &Inbox, tx: &mpsc::SyncSender<(Ticket, Event)>, ctx: &egui::Contex
             let mut pending = inbox
                 .ready
                 .wait_while(pending, |p| {
-                    p.path.is_none() && p.plan.is_none() && !p.stopped
+                    p.ticket.source == current_source && p.plan.is_none() && !p.stopped
                 })
                 .unwrap();
             if pending.stopped {
@@ -191,9 +197,12 @@ fn run(inbox: &Inbox, tx: &mpsc::SyncSender<(Ticket, Event)>, ctx: &egui::Contex
                 }
             }
         };
-        if let Some(path) = path {
+        if ticket.source != current_source {
+            current_source = ticket.source;
             doc = None;
             frames = FrameCache::default();
+        }
+        if let Some(path) = path {
             match open_document(&path, || cancelled(false)) {
                 Ok(Document::Slide(mut slide)) => {
                     send(Event::Slide(slide.info.clone()), false);
@@ -201,6 +210,7 @@ fn run(inbox: &Inbox, tx: &mpsc::SyncSender<(Ticket, Event)>, ctx: &egui::Contex
                     send(Event::Preview(preview), false);
                     doc = Some(Document::Slide(slide));
                 }
+                Ok(Document::Raster(image)) => send(Event::Raster(image), false),
                 Ok(Document::Exam(exam)) => {
                     send(Event::Exam(exam.clone()), false);
                     doc = Some(Document::Exam(exam));
@@ -387,6 +397,7 @@ pub fn inspect(path: &Path) -> Result<()> {
                 println!("{name}: {}", summary(&slide.associated(name)?));
             }
         }
+        Document::Raster(image) => println!("{}", image.inspect()),
         Document::Exam(exam) => {
             let mut decoder = dicom::Decoder::default();
             let mut failure = None;
@@ -436,4 +447,28 @@ pub fn inspect(path: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod worker_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn closing_invalidates_old_events_and_allows_reopening() {
+        let worker = Worker::new(egui::Context::default());
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/bitpath.png");
+        let first = worker.set_source(Some(path.clone()));
+        let closed = worker.set_source(None);
+        assert_ne!(closed.source, first.source);
+        let reopened = worker.set_source(Some(path));
+        loop {
+            let (ticket, event) = worker.events.recv_timeout(Duration::from_secs(5)).unwrap();
+            if ticket.source == reopened.source {
+                assert!(matches!(event, Event::Raster(_)));
+                break;
+            }
+            assert_eq!(ticket.source, first.source);
+        }
+    }
 }

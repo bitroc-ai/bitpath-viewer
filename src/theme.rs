@@ -298,68 +298,75 @@ pub fn section_title(ui: &mut Ui, p: Palette, title: &str) {
     ui.add_space(2.0);
 }
 
-pub fn toolbar_button(ui: &mut Ui, p: Palette, label: &str, selected: bool) -> Response {
-    let enabled = ui.is_enabled();
-    let font = FontId::proportional(13.0);
-    let text_color = if !enabled {
-        p.text_muted
-    } else if selected {
-        p.accent_text
-    } else {
-        p.text_primary
-    };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font, text_color);
-    let min_width = if label.chars().count() == 1 {
-        28.0
-    } else {
-        0.0
-    };
-    let desired = vec2((galley.size().x + 20.0).max(min_width), 28.0);
-    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
-
-    if ui.is_rect_visible(rect) {
-        let hovered = enabled && response.hovered();
-        let active = enabled && response.is_pointer_button_down_on();
-        let (fill, stroke) = if !enabled {
-            (Color32::TRANSPARENT, Stroke::NONE)
+pub fn toolbar_button(
+    ui: &mut Ui,
+    p: Palette,
+    label: &str,
+    selected: bool,
+    enabled: bool,
+) -> Response {
+    let painter = ui.painter().clone();
+    ui.add_enabled(enabled, |ui: &mut Ui| {
+        let enabled = ui.is_enabled();
+        let font = FontId::proportional(14.0);
+        let text_color = if !enabled {
+            p.text_secondary
         } else if selected {
-            let bg = if active || hovered {
-                p.selected_hover_bg
-            } else {
-                p.selected_bg
-            };
-            (bg, Stroke::new(1.0_f32, p.selected_border))
-        } else if active {
-            (p.active_bg, Stroke::NONE)
-        } else if hovered {
-            (p.hover_bg, Stroke::NONE)
+            p.accent_text
         } else {
-            (Color32::TRANSPARENT, Stroke::NONE)
+            p.text_primary
         };
+        let galley = painter.layout_no_wrap(label.to_owned(), font, text_color);
+        let min_width = if label.chars().count() == 1 {
+            28.0
+        } else {
+            0.0
+        };
+        let desired = vec2((galley.size().x + 20.0).max(min_width), 28.0);
+        let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
 
-        if fill != Color32::TRANSPARENT || stroke != Stroke::NONE {
-            ui.painter().rect(
-                rect,
-                CornerRadius::same(6),
-                fill,
-                stroke,
-                StrokeKind::Inside,
+        if ui.is_rect_visible(rect) {
+            let hovered = enabled && response.hovered();
+            let active = enabled && response.is_pointer_button_down_on();
+            let (fill, stroke) = if !enabled {
+                (Color32::TRANSPARENT, Stroke::NONE)
+            } else if selected {
+                let bg = if active || hovered {
+                    p.selected_hover_bg
+                } else {
+                    p.selected_bg
+                };
+                (bg, Stroke::new(1.0_f32, p.selected_border))
+            } else if active {
+                (p.active_bg, Stroke::NONE)
+            } else if hovered {
+                (p.hover_bg, Stroke::NONE)
+            } else {
+                (Color32::TRANSPARENT, Stroke::NONE)
+            };
+
+            if fill != Color32::TRANSPARENT || stroke != Stroke::NONE {
+                painter.rect(
+                    rect,
+                    CornerRadius::same(6),
+                    fill,
+                    stroke,
+                    StrokeKind::Inside,
+                );
+            }
+            let text_pos = pos2(
+                (rect.center().x - galley.size().x * 0.5).round(),
+                rect.center().y - galley.size().y * 0.5,
             );
+            painter.galley(text_pos, galley, text_color);
         }
-        let text_pos = pos2(
-            (rect.center().x - galley.size().x * 0.5).round(),
-            optical_text_y(rect, &galley),
-        );
-        ui.painter().galley(text_pos, galley, text_color);
-    }
 
-    if enabled {
-        response.on_hover_cursor(CursorIcon::PointingHand)
-    } else {
-        response
-    }
+        if enabled {
+            response.on_hover_cursor(CursorIcon::PointingHand)
+        } else {
+            response
+        }
+    })
 }
 
 #[derive(Clone, Copy)]

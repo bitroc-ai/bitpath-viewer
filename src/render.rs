@@ -40,6 +40,12 @@ impl Camera {
         self.auto_fit = true;
     }
 
+    pub fn actual_size(&mut self, pixels_per_point: f32, rect: Rect, size: [f64; 2]) {
+        self.scale = 1.0 / f64::from(pixels_per_point);
+        self.clamp(size, rect);
+        self.auto_fit = false;
+    }
+
     pub fn scale_for_toolbar(&mut self, factor: f64, rect: Rect) {
         if rect.is_positive() {
             self.scale = (self.scale * factor).clamp(1e-9, self.scale.max(48.0));
@@ -90,7 +96,12 @@ impl Camera {
         Rect::from_min_max(point(image[0], image[1]), point(image[2], image[3]))
     }
 
-    fn visible(&self, rect: Rect) -> [f64; 4] {
+    pub fn center_on(&mut self, point: [f64; 2], size: [f64; 2]) {
+        self.center = [point[0].clamp(0., size[0]), point[1].clamp(0., size[1])];
+        self.auto_fit = false;
+    }
+
+    pub fn visible(&self, rect: Rect) -> [f64; 4] {
         let w = f64::from(rect.width()) * 0.5 / self.scale;
         let h = f64::from(rect.height()) * 0.5 / self.scale;
         [
@@ -104,6 +115,7 @@ impl Camera {
 
 #[derive(Default)]
 pub struct SlideCanvas {
+    pub displayed_level: Option<usize>,
     textures: HashMap<Tile, CachedTexture>,
     failed: HashSet<Tile>,
     pub preview: Option<egui::TextureHandle>,
@@ -238,6 +250,7 @@ impl SlideCanvas {
                 Some((key.level, item, tile_rect))
             })
             .collect();
+        self.displayed_level = drawn.iter().map(|(level, _, _)| *level).min();
         drawn.sort_by_key(|(level, _, _)| std::cmp::Reverse(*level));
         for (_, item, rect) in drawn {
             paint_texture(&painter, &item.texture, rect);
@@ -535,5 +548,26 @@ impl egui_wgpu::CallbackTrait for GrayCallback {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind, &[]);
         pass.draw(0..3, 0..1);
+    }
+}
+
+#[cfg(test)]
+mod camera_tests {
+    use super::*;
+    #[test]
+    fn native_scale_preserves_center_and_pixel_aspect() {
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(600., 400.));
+        for dpi in [1., 1.5, 2.] {
+            let mut cam = Camera::default();
+            cam.fit(rect, [1000., 1500.]);
+            cam.translate(vec2(25., 35.), [1000., 1500.], rect);
+            let center = cam.center;
+            cam.actual_size(dpi, rect, [1000., 1500.]);
+            let projected = cam.project(rect, [100., 100., 110., 115.]);
+            assert!((projected.width() * dpi - 10.).abs() < 0.001);
+            assert!((projected.height() * dpi - 15.).abs() < 0.001);
+            assert_eq!(cam.center, center);
+            assert!(!cam.auto_fit);
+        }
     }
 }
