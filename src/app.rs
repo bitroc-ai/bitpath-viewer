@@ -398,77 +398,84 @@ impl Viewer {
     }
 
     fn status(&self, ctx: &Context) {
-        let lang = self.language;
         let p = self.theme.palette();
         egui::TopBottomPanel::bottom("status")
             .exact_height(28.0)
             .frame(theme::status_frame(p))
             .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let status_font = FontId::proportional(12.0);
-                    if self.loading {
-                        ui.spinner();
-                        ui.label(
-                            RichText::new(lang.text("正在读取影像…", "Loading image…"))
-                                .font(status_font.clone())
-                                .color(p.text_secondary),
-                        );
-                    } else if let Content::Exam(exam) = &self.content {
-                        ui.label(
-                            RichText::new({
-                                let n = exam.index + 1;
-                                let total = exam.selection.stack(&exam.catalog).frames.len();
-                                match lang {
-                                    Language::Chinese => format!("第 {n} / {total} 帧"),
-                                    Language::English => format!("Frame {n} of {total}"),
-                                }
-                            })
-                            .font(status_font.clone())
-                            .color(p.text_secondary),
-                        );
-                        if let Some(shown) = exam.displayed_index.filter(|i| *i != exam.index) {
-                            ui.label(
-                                RichText::new(match lang {
-                                    Language::Chinese => format!("画布仍显示第 {} 帧", shown + 1),
-                                    Language::English => format!("Showing frame {}", shown + 1),
-                                })
-                                .font(status_font.clone())
-                                .color(p.text_muted),
-                            );
-                        }
-                    } else if matches!(self.content, Content::Slide(_)) {
-                        ui.label(
-                            RichText::new(format!(
-                                "{:.1}%",
-                                self.camera.pixel_scale()
-                                    * f64::from(ctx.pixels_per_point())
-                                    * 100.0
-                            ))
-                            .font(status_font.clone())
-                            .color(p.text_secondary),
-                        );
-                    } else {
-                        ui.label(
-                            RichText::new(lang.text("本地 · 只读", "Local files · Read-only"))
-                                .font(status_font.clone())
-                                .color(p.text_muted),
-                        );
-                    }
-                    if let Some(error) = &self.error {
-                        let error = lang.diagnostic(error);
-                        ui.add_space(4.0);
-                        theme::toolbar_divider(ui, p);
-                        ui.add_space(4.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&error).font(status_font).color(p.error_text),
-                            )
-                            .truncate(),
-                        )
-                        .on_hover_text(error);
-                    }
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                            .font(FontId::proportional(12.0))
+                            .color(p.text_muted),
+                    );
+                    ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                        self.status_details(ctx, ui, p);
+                    });
                 });
             });
+    }
+
+    fn status_details(&self, ctx: &Context, ui: &mut egui::Ui, p: Palette) {
+        let lang = self.language;
+        let status_font = FontId::proportional(12.0);
+        if self.loading {
+            ui.spinner();
+            ui.label(
+                RichText::new(lang.text("正在读取影像…", "Loading image…"))
+                    .font(status_font.clone())
+                    .color(p.text_secondary),
+            );
+        } else if let Content::Exam(exam) = &self.content {
+            ui.label(
+                RichText::new({
+                    let n = exam.index + 1;
+                    let total = exam.selection.stack(&exam.catalog).frames.len();
+                    match lang {
+                        Language::Chinese => format!("第 {n} / {total} 帧"),
+                        Language::English => format!("Frame {n} of {total}"),
+                    }
+                })
+                .font(status_font.clone())
+                .color(p.text_secondary),
+            );
+            if let Some(shown) = exam.displayed_index.filter(|i| *i != exam.index) {
+                ui.label(
+                    RichText::new(match lang {
+                        Language::Chinese => format!("画布仍显示第 {} 帧", shown + 1),
+                        Language::English => format!("Showing frame {}", shown + 1),
+                    })
+                    .font(status_font.clone())
+                    .color(p.text_muted),
+                );
+            }
+        } else if matches!(self.content, Content::Slide(_)) {
+            ui.label(
+                RichText::new(format!(
+                    "{:.1}%",
+                    self.camera.pixel_scale() * f64::from(ctx.pixels_per_point()) * 100.0
+                ))
+                .font(status_font.clone())
+                .color(p.text_secondary),
+            );
+        } else {
+            ui.label(
+                RichText::new(lang.text("本地 · 只读", "Local files · Read-only"))
+                    .font(status_font.clone())
+                    .color(p.text_muted),
+            );
+        }
+        if let Some(error) = &self.error {
+            let error = lang.diagnostic(error);
+            ui.add_space(4.0);
+            theme::toolbar_divider(ui, p);
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(RichText::new(&error).font(status_font).color(p.error_text))
+                    .truncate(),
+            )
+            .on_hover_text(error);
+        }
     }
 
     fn sidebar(&mut self, ctx: &Context) {
