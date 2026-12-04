@@ -1,0 +1,36 @@
+[package]
+name = "bitpath-viewer"
+version = "0.1.3"
+edition = "2024"
+description = "Offline desktop viewer for whole-slide images and DICOM"
+
+[build-dependencies]
+embed-resource = "3.0"
+
+[dependencies]
+anyhow = "1"
+byteorder = "1"
+bytemuck = { version = "1", features = ["derive"] }
+dicom-core = "0.10"
+dicom-dictionary-std = "0.10"
+dicom-encoding = "0.10"
+dicom-transfer-syntax-registry = "0.10"
+dicom-object = "0.10"
+dicom-pixeldata = { version = "0.10", features = ["charls", "openjpeg-sys"] }
+eframe = { version = "0.33", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp"] }
+jpeg2k = { version = "0.10", default-features = false, features = ["openjpeg-sys", "image"] }
+lcms2 = { version = "6", features = ["static"] }
+libloading = "0.8"
+rfd = "0.15"
+tiff = "0.11"
+walkdir = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "27", default-features = false, features = ["metal"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+wgpu = { version = "27", default-features = false, features = ["dx12"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+wgpu = { version = "27", default-features = false, features = ["vulkan"] }

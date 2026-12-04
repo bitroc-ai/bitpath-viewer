@@ -1,0 +1,65 @@
+name: Build and smoke-test packages
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Prepare toolchain and tests
+        shell: bash
+        run: |
+          rustup update stable
+          rustup default stable
+          cargo fmt --check
+          cargo test --locked
+          python -m pip install "pydicom>=3,<4" numpy pillow tifffile pylibjpeg pylibjpeg-openjpeg
+          python scripts/make-smoke-fixtures.py smoke-fixtures --lossy-jpeg2000
+          curl --fail --location --retry 2 https://openslide.cs.cmu.edu/download/openslide-testdata/Aperio/CMU-1-Small-Region.svs -o smoke-fixtures/cmu-small.svs
+          python -c "import hashlib, pathlib; assert hashlib.sha256(pathlib.Path('smoke-fixtures/cmu-small.svs').read_bytes()).hexdigest() == 'ed92d5a9f2e86df67640d6f92ce3e231419ce127131697fbbce42ad5e002c8a7'"
+      - name: Package and smoke-test macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          scripts/package-macos.sh
+          dmg=$(find dist -name '*.dmg' -print -quit)
+          mountPoint=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mountPoint" "$dmg"
+          trap 'hdiutil detach "$mountPoint"; rmdir "$mountPoint"' EXIT
+          python scripts/smoke.py "$mountPoint/BitPath Viewer.app/Contents/MacOS/bitpath-viewer" smoke-fixtures
+      - name: Package and smoke-test Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nsis --yes --no-progress
+          $nsis = Join-Path ${env:ProgramFiles(x86)} "NSIS\makensis.exe"
+          ./scripts/package-windows.ps1 -MakeNsis $nsis
+          $installer = Get-ChildItem "dist/*-Setup.exe" | Select-Object -First 1
+          $installDir = Join-Path $env:RUNNER_TEMP "BitPath Viewer"
+          $result = Start-Process -FilePath $installer.FullName -ArgumentList "/S /D=$installDir" -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Installation failed ($($result.ExitCode))" }
+          python scripts/smoke.py (Join-Path $installDir "bitpath-viewer.exe") smoke-fixtures
+          if ($LASTEXITCODE -ne 0) { throw "Installed viewer smoke test failed ($LASTEXITCODE)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BitPath-Viewer-${{ runner.os }}
+          path: |
+            dist/*.dmg
+            dist/*-Setup.exe
+          if-no-files-found: error
