@@ -1,0 +1,65 @@
+# BitPath Viewer
+
+[English](README.md) · **简体中文**
+
+BitPath Viewer 是一款适用于 macOS 和 Windows 的只读桌面影像查看器，支持全视野数字病理切片（WSI）、灰阶 DICOM 检查和常见图片。文件在本机解码和渲染，安装后可离线使用。
+
+![BitPath Viewer 中文界面，画布显示组织切片 PNG 和光标处的像素值，右侧列出文件信息和掩膜显示选项](web/viewer.webp)
+
+## 从源码运行
+
+安装稳定版 Rust、CMake 和 C++ 工具链。macOS 使用 Xcode 命令行工具，Windows 使用 Visual Studio C++ 生成工具和 Windows SDK。在仓库根目录运行以下命令，用项目自带的 PNG 检查开发环境：
+
+```sh
+cargo run --locked -- assets/bitpath.png
+```
+
+运行 `cargo run --locked` 可打开空窗口，再将影像文件或 DICOM 检查目录拖到画布上。也可以在命令行调用同一套读取器，直接查看文件信息和像素值：
+
+```sh
+cargo run --locked -- --inspect assets/bitpath.png
+```
+
+读取依赖 OpenSlide 的厂商切片时，开发环境需要 OpenSlide 4。macOS 可运行 `brew install openslide`。Windows 将 OpenSlide x64 运行库（含 `libopenslide-1.dll`）复制到 `target/debug/` 下，与可执行文件放在一起。发布的安装包已包含运行库。
+
+## 浏览影像
+
+| 输入 | 操作 |
+| --- | --- |
+| 全视野切片 | 打开切片入口文件。MRXS、VMS 和 VMU 的配套文件需保留在原相对路径。滚轮缩放，拖动平移，点击全景图可跳到指定区域。查看器按需加载视野内的图块。 |
+| 灰阶 DICOM | 打开单个文件，或拖入目录以递归扫描整套检查。在侧栏选择序列、时相或回波。滚轮翻层，按住 Shift 滚动可缩放，按住右键拖动可调节窗宽和窗位。图像按原始采集平面显示。 |
+| JPEG、PNG 或静态 WebP | 将光标停在图像上可查看像素坐标和值。PNG 掩膜支持二值、类别和实例模式。灰度图和索引图保留原始样本值作为 ID。Aura RGB 实例模式用 `R * 256 + G` 计算实例 ID，用 `B` 表示类别。 |
+
+双击画布或按 **F** 可使图像适应窗口。普通图片和单帧 DICOM 的上限均为 16,777,216 像素，单个 DICOM 对象的上限为 384 MiB。已测试的切片格式和 DICOM 传输语法见[兼容性记录（英文）](docs/compatibility.md)。
+
+## 代码入口
+
+可以从 [src/source.rs](src/source.rs) 开始读。桌面界面和 `--inspect` 共用这个入口。传入目录时，程序扫描 DICOM 检查；传入文件时，依次尝试切片、普通图片和 DICOM 读取器。
+
+| 要修改的功能 | 对应代码 |
+| --- | --- |
+| 切片读取、金字塔层级、图块 | [src/wsi/](src/wsi/) 包含 OpenSlide、TIFF/BigTIFF 和 KFB/SXS 读取器 |
+| DICOM 检查分组、切片顺序、像素解码 | [src/dicom/](src/dicom/) 负责检查目录、帧的空间几何信息和灰阶解码 |
+| PNG 掩膜、像素采样值、图片元数据 | [src/raster.rs](src/raster.rs) 和 [src/raster/metadata.rs](src/raster/metadata.rs) |
+| 界面交互、全景导航、渲染 | [src/app.rs](src/app.rs) 处理 egui 界面，[src/navigator.rs](src/navigator.rs) 处理全景导航，[src/render.rs](src/render.rs) 负责渲染 |
+
+## 测试与打包
+
+```sh
+cargo fmt --check
+cargo test --locked
+```
+
+打包需要 Python 3。在 macOS 上用 Bash 运行 [scripts/package-macos.sh](scripts/package-macos.sh)。在 Windows 上安装 NSIS，再用 PowerShell 7 运行 [scripts/package-windows.ps1](scripts/package-windows.ps1)。脚本会校验下载的 OpenSlide 文件，并将安装包写入 `dist/`。
+
+发布前，将 `Cargo.toml` 和 `Cargo.lock` 中的项目版本同步，在 GitHub 仓库中将 Pages 的发布源设为 **GitHub Actions**，并在部署环境中允许发布标签。推送与版本匹配的新标签 `vMAJOR.MINOR.PATCH` 后，[发布工作流](.github/workflows/packages.yml) 会为 Apple Silicon 和 Intel Mac 分别构建 DMG，并生成 Windows x64 安装包。工作流使用包内的可执行文件检查像素值和切片顺序，通过后将安装包部署到 GitHub Pages。要在本机预览下载页，运行 `python3 web/build.py`，然后打开 `dist/site/index.html`。
+
+## 许可证
+
+BitPath Viewer 采用 [MIT 许可证](LICENSE)。随包分发的第三方组件各自遵循其许可证。
+
+### 第三方组件
+
+安装包包含 [OpenSlide 4.0.1 运行库](https://github.com/openslide/openslide-bin/releases/tag/v4.0.1.2)、许可声明和对应的源码归档。Rust 依赖版本由 [Cargo.lock](Cargo.lock) 锁定。原生组件包括用于 JPEG-LS 的 CharLS、用于 JPEG 2000 的 OpenJPEG，以及负责色彩管理的 Little CMS。
+
+BitPath Sans SC 是 Noto Sans CJK SC Regular 的字体子集，按 [SIL 开源字体许可证](assets/OFL-NotoSansCJK.txt) 分发。KFB 文件头和图块的数据布局来自 Bitroc AI 的 `bitpath` 仓库（提交 `b8232f0` 中的 `src-tauri/src/kfb.rs`）。
