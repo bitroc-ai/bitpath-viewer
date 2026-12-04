@@ -125,7 +125,7 @@ def main():
     stage_native(args.platform, args.library_dir, args.notices)
     stage_rust(args.target, args.notices)
     shutil.copyfile(ROOT / "assets" / "OFL-NotoSansCJK.txt", args.notices / "OFL-NotoSansCJK.txt")
-    shutil.copyfile(ROOT / "docs" / "第三方组件.md", args.notices / "Third-party.md")
+    shutil.copyfile(ROOT / "README.md", args.notices / "README.md")
 
 
 if __name__ == "__main__":
