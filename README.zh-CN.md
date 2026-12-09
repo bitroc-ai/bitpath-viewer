@@ -4,7 +4,30 @@
 
 BitPath Viewer 是一款适用于 macOS 和 Windows 的只读桌面影像查看器，支持全视野数字病理切片（WSI）、灰阶 DICOM 检查和常见图片。文件在本机解码和渲染，安装后可离线使用。
 
-![BitPath Viewer 中文界面，画布显示组织切片 PNG 和光标处的像素值，右侧列出文件信息和掩膜显示选项](web/viewer.webp)
+![BitPath Viewer 简体中文夜间界面，Aperio 切片上显示 250 μm 参考网格，右侧显示全片导航和信息面板](web/viewer.webp)
+
+## 浏览影像
+
+从 **打开** 菜单选择影像文件或 DICOM 检查目录，也可以直接拖到画布上。菜单中可以重新打开最近浏览过的影像。右上角可显示或隐藏 **信息面板**（快捷键 **I**），也可切换界面语言和日间／夜间模式。
+
+| 输入 | 操作 |
+| --- | --- |
+| 全视野切片 | 打开切片入口文件。MRXS、VMS 和 VMU 的配套文件需保留在原相对路径。滚轮缩放，拖动平移。在可折叠的 **全片导航** 中点击可跳到对应区域，拖动视野框可平移。查看器按需加载视野内的图块。 |
+| 灰阶 DICOM | 打开单个文件，或打开目录以递归扫描整套检查。在信息面板中选择序列、时相或回波。滚轮翻层，按住 Shift 滚动可缩放，按住右键拖动可调节窗宽和窗位。图像按原始采集平面显示。 |
+| JPEG、PNG 或静态 WebP | 将光标停在图像上可查看像素坐标和值。PNG 掩膜支持二值、类别和实例模式。灰度图和索引图保留原始样本值作为 ID。Aura RGB 实例模式用 `R * 256 + G` 计算实例 ID，用 `B` 表示类别。 |
+
+点击浮动缩放栏中的 **适应**、双击画布或按 **F** 可使图像适应窗口。点击缩放栏中的 **1:1** 可按原图像素显示。普通图片和单帧 DICOM 的上限均为 16,777,216 像素，单个 DICOM 对象的上限为 384 MiB。已测试的格式见[兼容性记录（英文）](docs/compatibility.md)。
+
+### WSI 参考网格
+
+打开 WSI 主切片后，点击浮动缩放栏中的网格图标或按 **G** 可开关网格。点击图标旁的间距值可选择每格大小，选定后会自动开启网格。
+
+| 切片像素间距 | 可选网格间距 |
+| --- | --- |
+| 已标定 | 100 μm、250 μm、500 μm（默认）或 1 mm |
+| 未标定 | 128 px、256 px、512 px（默认）或 1024 px，按原图像素计算 |
+
+将光标移到切片上可查看当前格的行号和列号。行列从切片左上角开始，均从 1 计数。同一组织位置的行列号在平移或缩放时保持不变。缩小浏览时，界面会减少绘制的网格线，并提示每隔几格绘制一条线。
 
 ## 从源码运行
 
@@ -14,23 +37,13 @@ BitPath Viewer 是一款适用于 macOS 和 Windows 的只读桌面影像查看�
 cargo run --locked -- assets/bitpath.png
 ```
 
-运行 `cargo run --locked` 可打开空窗口，再将影像文件或 DICOM 检查目录拖到画布上。也可以在命令行调用同一套读取器，直接查看文件信息和像素值：
+运行 `cargo run --locked` 可打开空窗口。也可以在命令行调用同一套读取器，直接查看文件信息和像素值：
 
 ```sh
 cargo run --locked -- --inspect assets/bitpath.png
 ```
 
 读取依赖 OpenSlide 的厂商切片时，开发环境需要 OpenSlide 4。macOS 可运行 `brew install openslide`。Windows 将 OpenSlide x64 运行库（含 `libopenslide-1.dll`）复制到 `target/debug/` 下，与可执行文件放在一起。发布的安装包已包含运行库。
-
-## 浏览影像
-
-| 输入 | 操作 |
-| --- | --- |
-| 全视野切片 | 打开切片入口文件。MRXS、VMS 和 VMU 的配套文件需保留在原相对路径。滚轮缩放，拖动平移，点击全景图可跳到指定区域。查看器按需加载视野内的图块。 |
-| 灰阶 DICOM | 打开单个文件，或拖入目录以递归扫描整套检查。在侧栏选择序列、时相或回波。滚轮翻层，按住 Shift 滚动可缩放，按住右键拖动可调节窗宽和窗位。图像按原始采集平面显示。 |
-| JPEG、PNG 或静态 WebP | 将光标停在图像上可查看像素坐标和值。PNG 掩膜支持二值、类别和实例模式。灰度图和索引图保留原始样本值作为 ID。Aura RGB 实例模式用 `R * 256 + G` 计算实例 ID，用 `B` 表示类别。 |
-
-双击画布或按 **F** 可使图像适应窗口。普通图片和单帧 DICOM 的上限均为 16,777,216 像素，单个 DICOM 对象的上限为 384 MiB。已测试的切片格式和 DICOM 传输语法见[兼容性记录（英文）](docs/compatibility.md)。
 
 ## 代码入口
 
@@ -41,7 +54,8 @@ cargo run --locked -- --inspect assets/bitpath.png
 | 切片读取、金字塔层级、图块 | [src/wsi/](src/wsi/) 包含 OpenSlide、TIFF/BigTIFF 和 KFB/SXS 读取器 |
 | DICOM 检查分组、切片顺序、像素解码 | [src/dicom/](src/dicom/) 负责检查目录、帧的空间几何信息和灰阶解码 |
 | PNG 掩膜、像素采样值、图片元数据 | [src/raster.rs](src/raster.rs) 和 [src/raster/metadata.rs](src/raster/metadata.rs) |
-| 界面交互、全景导航、渲染 | [src/app.rs](src/app.rs) 处理 egui 界面，[src/navigator.rs](src/navigator.rs) 处理全景导航，[src/render.rs](src/render.rs) 负责渲染 |
+| 界面控件和导航 | [src/app.rs](src/app.rs) 处理 egui 界面，[src/theme.rs](src/theme.rs) 定义主题和控件，[src/navigator.rs](src/navigator.rs) 处理全片导航 |
+| WSI 网格和渲染 | [src/grid.rs](src/grid.rs) 实现参考网格，[src/render.rs](src/render.rs) 管理视口和渲染 |
 
 ## 测试与打包
 

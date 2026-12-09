@@ -15,7 +15,7 @@ h1 { font-size: clamp(44px,7vw,88px); line-height: 1.05; letter-spacing: -.065em
 .details, #downloads p { color: #506760; line-height: 1.8; }
 .primary { display: inline-flex; gap: 20px; background: #006e57; color: white; font-weight: 650; border-radius: 9px; padding: 12px 20px; margin: 8px 0 34px; }
 .primary:hover { background: #005642; }
-figure { max-height: clamp(220px,39vw,455px); overflow: hidden; border-radius: 12px 12px 0 0; box-shadow: 0 14px 48px #18483842; }
+figure { max-width: 880px; margin-inline: auto; overflow: hidden; border-radius: 12px 12px 0 0; box-shadow: 0 14px 48px #18483842; }
 .preview { display: block; width: 100%; height: auto; }
 #downloads { padding: 52px 0; }
 h2 { font-size: clamp(26px,4vw,38px); margin: 0; letter-spacing: -.04em; }

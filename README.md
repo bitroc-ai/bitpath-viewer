@@ -4,7 +4,30 @@
 
 BitPath Viewer is a read-only desktop app for whole-slide images (WSI), grayscale DICOM studies, and ordinary image files. It decodes and renders local files on macOS and Windows. The packaged app runs offline.
 
-![BitPath Viewer in English showing an Aperio slide, image metadata, and the slide navigator](assets/viewer-en.webp)
+![BitPath Viewer in English and light mode, showing an Aperio slide with a 250 μm reference grid, the Navigator, and the Info panel](assets/viewer-en.webp)
+
+## Open an image
+
+Open a file or a DICOM study folder from the **Open** menu, or drop it onto the canvas. The menu also lists recently opened items. Use the controls at the upper right to toggle the **Info panel** (**I**), change the interface language, or switch between light and dark mode.
+
+| Input | What to expect |
+| --- | --- |
+| Whole-slide image | Open the slide file. For MRXS, VMS, and VMU, keep the companion files in their original relative locations. Scroll to zoom and drag to pan. Click a region in the collapsible **Navigator** to center it, or drag the viewport rectangle to pan. The viewer loads visible tiles on demand. |
+| Grayscale DICOM | Open one file or a folder to scan it recursively. Select a series, phase, or echo in the Info panel. Scroll through slices, Shift-scroll to zoom, and right-drag to adjust window and level. The viewer displays the acquisition plane. |
+| JPEG, PNG, or static WebP | Hover to inspect pixel coordinates and values. For PNG masks, select binary, class, or instance mode. Grayscale and indexed masks preserve the original sample IDs. In Aura RGB instance mode, the ID is `R * 256 + G` and the class is `B`. |
+
+Use **Fit** in the floating zoom bar, double-click the canvas, or press **F** to fit the image. Select **1:1** in the zoom bar to show the image at native pixel size. Raster files and individual DICOM frames are limited to 16,777,216 pixels. DICOM objects are limited to 384 MiB. See [format coverage and known issues](docs/compatibility.md) for tested formats.
+
+### WSI reference grid
+
+Open the main whole-slide image and click the grid icon in the floating zoom bar or press **G** to toggle the overlay. Click the spacing value next to the icon to choose a cell size. Selecting a spacing also turns the grid on.
+
+| Slide pixel spacing | Available cell sizes |
+| --- | --- |
+| Calibrated | 100 μm, 250 μm, 500 μm (default), or 1 mm |
+| Uncalibrated | 128 px, 256 px, 512 px (default), or 1024 px, measured in source pixels |
+
+Hover over the slide to see the grid row and column, counted from 1 at the slide’s upper-left corner. The grid is anchored to the slide, so a tissue point keeps the same row and column as you pan or zoom. At low zoom, the overlay draws fewer lines and shows how many cells separate adjacent lines.
 
 ## Run from source
 
@@ -14,23 +37,13 @@ Install stable Rust, CMake, and a C++ toolchain (Xcode Command Line Tools on mac
 cargo run --locked -- assets/bitpath.png
 ```
 
-Run `cargo run --locked` to start with an empty window. Drop a file or a DICOM study folder onto the canvas. To exercise the same readers without opening a window, run:
+Run `cargo run --locked` to start with an empty window. To exercise the same readers without opening a window, run:
 
 ```sh
 cargo run --locked -- --inspect assets/bitpath.png
 ```
 
 For vendor slides, install OpenSlide 4. On macOS, run `brew install openslide`. On Windows, copy the OpenSlide x64 runtime DLLs, including `libopenslide-1.dll`, next to the debug executable in `target/debug/`. Release packages include the runtime.
-
-## Open an image
-
-| Input | What to expect |
-| --- | --- |
-| Whole-slide image | Open the slide file. For MRXS, VMS, and VMU, keep the companion files in their original locations. Scroll to zoom, drag to pan, or click the overview to jump to a region. The reader loads visible tiles on demand. |
-| Grayscale DICOM | Open one file or drop a folder to scan it recursively. Select a series, phase, or echo in the sidebar. Scroll through slices, Shift-scroll to zoom, and right-drag to adjust window and level. The viewer displays the acquisition plane. |
-| JPEG, PNG, or static WebP | Hover to inspect pixel coordinates and values. For PNG masks, select binary, class, or instance mode. Grayscale and indexed masks preserve the original sample IDs. In Aura RGB instance mode, the ID is `R * 256 + G` and the class is `B`. |
-
-Double-click the canvas or press **F** to fit the image. Raster files and individual DICOM frames are limited to 16,777,216 pixels. DICOM objects are limited to 384 MiB. See [format coverage and known issues](docs/compatibility.md) for tested slide formats and DICOM transfer syntaxes.
 
 ## Find your way around the code
 
@@ -41,7 +54,8 @@ Start with [src/source.rs](src/source.rs). Both the desktop app and `--inspect` 
 | A slide reader, pyramid level, or tile | [src/wsi/](src/wsi/) — OpenSlide, TIFF/BigTIFF, and KFB/SXS readers |
 | Study grouping, slice order, or pixel decoding | [src/dicom/](src/dicom/) — study catalog, frame geometry, and grayscale decoding |
 | PNG masks, sample values, or image metadata | [src/raster.rs](src/raster.rs) and [src/raster/metadata.rs](src/raster/metadata.rs) |
-| Input handling, navigation, or display | [src/app.rs](src/app.rs) for the egui interface, [src/navigator.rs](src/navigator.rs) for the overview, and [src/render.rs](src/render.rs) for rendering |
+| Interface controls and navigation | [src/app.rs](src/app.rs) for the egui interface, [src/theme.rs](src/theme.rs) for themes and controls, and [src/navigator.rs](src/navigator.rs) for the slide overview |
+| WSI grid or rendering | [src/grid.rs](src/grid.rs) for the reference grid and [src/render.rs](src/render.rs) for the camera and rendering |
 
 ## Test and package
 
