@@ -5,14 +5,19 @@ use crate::{
     i18n::{Language, Text},
     render::{self, Camera, GrayGpu, GrayTexture, SlideCanvas},
     source::{Event, Plan, Selection, Ticket, Worker},
-    theme::{self, Palette, ThemeMode},
+    theme::{self, Icon, Palette, ThemeMode, ZoomAction},
     wsi,
 };
 use eframe::egui::{
-    self, Align, Align2, Context, CornerRadius, FontId, Key, Rect, RichText, Sense, Stroke, pos2,
-    vec2,
+    self, Align, Align2, Color32, Context, CornerRadius, FontId, Key, Rect, RichText, Sense,
+    Stroke, pos2, vec2,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
 
 use crate::navigator;
 
@@ -23,6 +28,7 @@ struct SlideView {
     requested: Vec<wsi::Tile>,
     associated_name: Option<String>,
     associated: Option<(egui::TextureHandle, [u32; 2])>,
+    thumbnails: HashMap<String, egui::TextureHandle>,
 }
 
 struct ExamView {
@@ -56,6 +62,103 @@ pub struct Viewer {
     info: bool,
     theme: ThemeMode,
     language: Language,
+    logo: egui::TextureHandle,
+    recent: Vec<PathBuf>,
+    file_size: Option<u64>,
+    /// Image coordinates under the pointer, refreshed by the canvas each frame.
+    hover: Option<[f64; 2]>,
+    pending_zoom: Option<ZoomAction>,
+    nav_collapsed: bool,
+    toast: Option<(String, Instant)>,
+    last_error: String,
+}
+
+const RECENT_LIMIT: usize = 8;
+
+/// Trim transparent padding around the full Viewer icon, including the magnifier.
+fn toolbar_logo() -> image::RgbaImage {
+    let Ok(icon) = image::load_from_memory(include_bytes!("../assets/bitpath.png")) else {
+        return image::RgbaImage::new(1, 1);
+    };
+    let icon = icon.into_rgba8();
+    let (w, h) = icon.dimensions();
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for (x, y, px) in icon.enumerate_pixels() {
+        if px.0[3] > 160 {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+    }
+    if x1 <= x0 || y1 <= y0 {
+        return icon;
+    }
+    let side = (x1 - x0).max(y1 - y0) + 1;
+    image::imageops::crop_imm(&icon, x0, y0, side.min(w - x0), side.min(h - y0)).to_image()
+}
+
+fn recent_store() -> Option<PathBuf> {
+    let base = if cfg!(target_os = "macos") {
+        PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/BitPath Viewer")
+    } else if cfg!(target_os = "windows") {
+        PathBuf::from(std::env::var_os("APPDATA")?).join("BitPath Viewer")
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?
+            .join("bitpath-viewer")
+    };
+    Some(base.join("recent.txt"))
+}
+
+fn load_recent() -> Vec<PathBuf> {
+    recent_store()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .map(|text| {
+            text.lines()
+                .map(PathBuf::from)
+                .filter(|p| p.exists())
+                .take(RECENT_LIMIT)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn save_recent(list: &[PathBuf]) {
+    if let Some(file) = recent_store() {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let text: Vec<String> = list.iter().map(|p| p.display().to_string()).collect();
+        let _ = std::fs::write(file, text.join("\n"));
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn human_size(bytes: u64) -> String {
+    let b = bytes as f64;
+    if b >= 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.2} GB", b / 1024.0 / 1024.0 / 1024.0)
+    } else if b >= 1024.0 * 1024.0 {
+        format!("{:.1} MB", b / 1024.0 / 1024.0)
+    } else {
+        format!("{:.0} KB", (b / 1024.0).max(1.0))
+    }
+}
+
+enum OpenAction {
+    File,
+    Folder,
+    Recent(PathBuf),
+    ClearRecent,
+    Close,
 }
 
 impl Viewer {
@@ -80,6 +183,14 @@ impl Viewer {
             info: true,
             theme,
             language: Language::default(),
+            logo: render::texture(ctx, "bitpath logo", &toolbar_logo()),
+            recent: load_recent(),
+            file_size: None,
+            hover: None,
+            pending_zoom: None,
+            nav_collapsed: false,
+            toast: None,
+            last_error: String::new(),
         };
         if let Some(path) = start {
             app.set_source(Some(path));
@@ -92,8 +203,20 @@ impl Viewer {
         self.content = Content::Empty;
         self.camera = Camera::default();
         self.loading = path.is_some();
+        self.file_size = path
+            .as_ref()
+            .and_then(|p| p.metadata().ok())
+            .filter(|m| m.is_file())
+            .map(|m| m.len());
+        if let Some(p) = &path {
+            self.recent.retain(|r| r != p);
+            self.recent.insert(0, p.clone());
+            self.recent.truncate(RECENT_LIMIT);
+            save_recent(&self.recent);
+        }
         self.path = path;
         self.error = None;
+        self.hover = None;
     }
 
     fn open_dialog(&mut self, folder: bool) {
@@ -162,6 +285,7 @@ impl Viewer {
                         requested: Vec::new(),
                         associated_name: None,
                         associated: None,
+                        thumbnails: HashMap::new(),
                     }));
                 }
                 Event::Exam(catalog) => {
@@ -255,6 +379,12 @@ impl Viewer {
                         self.camera.auto_fit = true;
                     }
                 }
+                Event::Thumbnail(name, image) => {
+                    if let Content::Slide(slide) = &mut self.content {
+                        let texture = render::texture(ctx, &name, &image);
+                        slide.thumbnails.insert(name, texture);
+                    }
+                }
                 Event::Failure(error) if ticket == self.ticket => {
                     self.loading = false;
                     self.error = Some(error);
@@ -315,221 +445,358 @@ impl Viewer {
         self.ticket = self.worker.plan(name.map_or(Plan::Idle, Plan::Associated));
     }
 
-    fn toolbar(&mut self, ctx: &Context) -> bool {
-        let mut actual_size = false;
+    fn open_action(&mut self, action: OpenAction) {
+        match action {
+            OpenAction::File => self.open_dialog(false),
+            OpenAction::Folder => self.open_dialog(true),
+            OpenAction::Recent(path) => self.set_source(Some(path)),
+            OpenAction::ClearRecent => {
+                self.recent.clear();
+                save_recent(&self.recent);
+            }
+            OpenAction::Close => self.set_source(None),
+        }
+    }
+
+    /// Items of the Open menu, shared by the toolbar and the empty canvas.
+    fn open_menu(&self, ui: &mut egui::Ui, p: Palette) -> Option<OpenAction> {
+        let lang = self.language;
+        let cmd = if cfg!(target_os = "macos") {
+            "⌘"
+        } else {
+            "Ctrl+"
+        };
+        let mut action = None;
+        ui.set_min_width(260.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        if theme::menu_item(
+            ui,
+            p,
+            Some(Icon::File),
+            lang.text("打开文件…", "Open File…"),
+            &format!("{cmd}O"),
+        )
+        .on_hover_text(format!(
+            "JPEG / PNG / WebP / DICOM / {}",
+            crate::source::WSI_EXTENSIONS.join(" / ")
+        ))
+        .clicked()
+        {
+            action = Some(OpenAction::File);
+        }
+        if theme::menu_item(
+            ui,
+            p,
+            Some(Icon::Folder),
+            lang.text("打开 DICOM 文件夹…", "Open DICOM Folder…"),
+            &format!("⇧{cmd}O"),
+        )
+        .clicked()
+        {
+            action = Some(OpenAction::Folder);
+        }
+        if !self.recent.is_empty() {
+            theme::section_divider(ui, p);
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(lang.text("最近打开", "Recent"))
+                    .size(11.0)
+                    .color(p.text_muted),
+            );
+            for path in &self.recent {
+                let parent = path.parent().map(file_name).unwrap_or_default();
+                if theme::menu_item(ui, p, Some(Icon::Clock), &file_name(path), &parent)
+                    .on_hover_text(path.display().to_string())
+                    .clicked()
+                {
+                    action = Some(OpenAction::Recent(path.clone()));
+                }
+            }
+            if theme::menu_item(ui, p, None, lang.text("清除记录", "Clear Recent"), "").clicked()
+            {
+                action = Some(OpenAction::ClearRecent);
+            }
+        }
+        if self.path.is_some() {
+            theme::section_divider(ui, p);
+            if theme::menu_item(
+                ui,
+                p,
+                Some(Icon::Close),
+                lang.text("关闭当前影像", "Close Image"),
+                "",
+            )
+            .clicked()
+            {
+                action = Some(OpenAction::Close);
+            }
+        }
+        if action.is_some() {
+            ui.close();
+        }
+        action
+    }
+
+    fn badge_text(&self) -> Option<String> {
+        let path = self.path.as_ref()?;
+        if matches!(self.content, Content::Exam(_)) || path.is_dir() {
+            return Some("DICOM".into());
+        }
+        path.extension()
+            .map(|e| e.to_string_lossy().to_ascii_uppercase())
+    }
+
+    fn toolbar(&mut self, ctx: &Context) {
         let lang = self.language;
         let p = self.theme.palette();
+        let mac = cfg!(target_os = "macos");
         let mut theme_changed = false;
+        let mut action = None;
         egui::TopBottomPanel::top("toolbar")
-            .exact_height(42.0)
+            // macOS draws the traffic lights centered 16 pt below the top edge and they cannot be
+            // moved, so the merged toolbar is 32 pt tall to share that center line.
+            .exact_height(if mac { 32.0 } else { 44.0 })
             .frame(theme::toolbar_frame(p))
             .show(ctx, |ui| {
+                let bar = ui.max_rect();
+                // The toolbar doubles as the macOS title bar: drag to move, double-click to zoom.
+                if mac {
+                    let title =
+                        ui.interact(bar, ui.id().with("title bar"), Sense::click_and_drag());
+                    if title.drag_started_by(egui::PointerButton::Primary) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                    if title.double_clicked() {
+                        let zoomed = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!zoomed));
+                    }
+                }
                 ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    if theme::toolbar_button(ui, p, lang.text("打开文件", "Open File"), false, true)
-                        .on_hover_text(format!(
-                            "⌘ / Ctrl + O · JPEG / PNG / WebP / DICOM / {}",
-                            crate::source::WSI_EXTENSIONS.join(" / ")
-                        ))
-                        .clicked()
-                    {
-                        self.open_dialog(false);
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if mac {
+                        // Clear the traffic lights (they end ~70 pt from the window edge).
+                        ui.add_space(72.0);
                     }
-                    if theme::toolbar_button(
+                    let (logo, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                    theme::rounded_image(ui.painter(), self.logo.id(), logo, 5);
+                    ui.add_space(4.0);
+                    let open = theme::text_button(
                         ui,
                         p,
-                        lang.text("打开文件夹", "Open Folder"),
-                        false,
+                        Some(Icon::Folder),
+                        lang.text("打开", "Open"),
+                        theme::ButtonKind::Ghost,
                         true,
-                    )
-                    .on_hover_text(
-                        lang.text("扫描本地 DICOM 检查目录", "Open a folder of DICOM images"),
-                    )
-                    .clicked()
-                    {
-                        self.open_dialog(true);
-                    }
+                    );
+                    egui::Popup::menu(&open).show(|ui| {
+                        action = self.open_menu(ui, p);
+                    });
+                    let left_end = ui.min_rect().right();
 
-                    if theme::toolbar_button(
-                        ui,
-                        p,
-                        lang.text("关闭", "Close"),
-                        false,
-                        self.path.is_some(),
-                    )
-                    .on_hover_text(lang.text("关闭当前影像", "Close current image"))
-                    .clicked()
-                    {
-                        self.set_source(None);
-                    }
-                    ui.add_space(4.0);
-                    theme::toolbar_divider(ui, p);
-                    ui.add_space(4.0);
-                    let has_image = !matches!(self.content, Content::Empty);
-                    if theme::toolbar_button(
-                        ui,
-                        p,
-                        lang.text("适应窗口", "Fit to Window"),
-                        false,
-                        has_image,
-                    )
-                    .on_hover_text("F")
-                    .clicked()
-                    {
-                        self.camera.auto_fit = true;
-                    }
-                    let ready = match &self.content {
-                        Content::Raster(_) => true,
-                        Content::Slide(s) => s.associated_name.is_none() || s.associated.is_some(),
-                        Content::Exam(e) => e.frame.is_some(),
-                        Content::Empty => false,
-                    };
-
-                    actual_size = theme::toolbar_button(
-                        ui,
-                        p,
-                        lang.text("原始大小", "Actual Size"),
-                        false,
-                        ready,
-                    )
-                    .on_hover_text(lang.text("100% · 按原图像素显示", "100% · Native pixel size"))
-                    .clicked();
-                    let rect = ctx.input(|i| i.content_rect());
-                    let zoom = |camera: &mut Camera, factor| {
-                        camera.scale_for_toolbar(factor, rect);
-                    };
-                    if theme::toolbar_button(ui, p, "−", false, has_image)
-                        .on_hover_text(lang.text("缩小", "Zoom out"))
-                        .clicked()
-                    {
-                        zoom(&mut self.camera, 0.8);
-                    }
-                    if theme::toolbar_button(ui, p, "+", false, has_image)
-                        .on_hover_text(lang.text("放大", "Zoom in"))
-                        .clicked()
-                    {
-                        zoom(&mut self.camera, 1.25);
-                    }
-                    if theme::toolbar_button(ui, p, lang.text("信息", "Info"), self.info, has_image)
-                        .on_hover_text(
-                            lang.text("切换右侧检查信息栏", "Show or hide image details"),
-                        )
-                        .clicked()
-                    {
-                        self.info = !self.info;
-                    }
-
-                    if let Some(path) = &self.path {
-                        ui.add_space(4.0);
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        theme_changed =
+                            theme::toolbar_preferences(ui, &mut self.language, &mut self.theme, p)
+                                .0;
+                        ui.add_space(6.0);
                         theme::toolbar_divider(ui, p);
                         ui.add_space(6.0);
-                        let name = path
-                            .file_name()
-                            .unwrap_or(path.as_os_str())
-                            .to_string_lossy();
-                        let max_name_w = (ui.available_width() - 120.0).max(0.0);
-                        ui.scope(|ui| {
-                            ui.set_max_width(max_name_w);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(name)
-                                        .font(FontId::proportional(12.5))
-                                        .color(p.text_secondary),
-                                )
-                                .truncate(),
+                        let has_image = !matches!(self.content, Content::Empty);
+                        ui.add_enabled_ui(has_image, |ui| {
+                            if theme::icon_button(
+                                ui,
+                                p,
+                                Icon::RightPanel,
+                                lang.text("信息面板    I", "Info panel    I"),
+                                self.info && has_image,
                             )
-                            .on_hover_text(path.display().to_string());
+                            .clicked()
+                            {
+                                self.info = !self.info;
+                            }
                         });
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        theme_changed =
-                            theme::toolbar_preferences(ui, &mut self.language, &mut self.theme, p);
+                        let right_start = ui.min_rect().left();
+                        if let Some(path) = &self.path {
+                            self.title(ui, p, path, bar, left_end + 16.0, right_start - 16.0);
+                        }
                     });
                 });
             });
         if theme_changed {
             theme::apply_theme(ctx, self.theme);
         }
-        actual_size
+        if let Some(action) = action {
+            self.open_action(action);
+        }
+    }
+
+    /// Document title centered in the window: file name plus a format badge.
+    fn title(&self, ui: &egui::Ui, p: Palette, path: &Path, bar: Rect, left: f32, right: f32) {
+        if right - left < 80.0 {
+            return;
+        }
+        let painter = ui.painter();
+        let font = FontId::proportional(13.0);
+        let badge = self.badge_text();
+        let badge_font = FontId::proportional(10.5);
+        let badge_w = badge.as_ref().map_or(0.0, |b| {
+            painter
+                .layout_no_wrap(b.clone(), badge_font.clone(), p.text_secondary)
+                .size()
+                .x
+                + 12.0
+        });
+        let gap = if badge.is_some() { 8.0 } else { 0.0 };
+        let name = theme::middle_ellipsis(
+            painter,
+            &file_name(path),
+            &font,
+            right - left - badge_w - gap,
+        );
+        let name_w = painter
+            .layout_no_wrap(name.clone(), font.clone(), p.text_primary)
+            .size()
+            .x;
+        let total = name_w + gap + badge_w;
+        let x = (bar.center().x - total * 0.5).clamp(left, (right - total).max(left));
+        let row = Rect::from_min_max(pos2(x, bar.top()), pos2(x + total, bar.bottom()));
+        theme::optical_text(painter, row, Some(x), name, font, p.text_primary);
+        if let Some(b) = badge {
+            let r = Rect::from_center_size(
+                pos2(x + name_w + gap + badge_w * 0.5, bar.center().y),
+                vec2(badge_w, 18.0),
+            );
+            painter.rect_filled(r, 5.0, p.surface_control);
+            theme::optical_text(painter, r, None, b, badge_font, p.text_secondary);
+        }
+        ui.interact(row, ui.id().with("document title"), Sense::hover())
+            .on_hover_text(path.display().to_string());
     }
 
     fn status(&self, ctx: &Context) {
         let p = self.theme.palette();
         egui::TopBottomPanel::bottom("status")
-            .exact_height(28.0)
+            .exact_height(26.0)
             .frame(theme::status_frame(p))
             .show(ctx, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
-                            .font(FontId::proportional(12.0))
+                            .font(FontId::proportional(11.5))
                             .color(p.text_muted),
                     );
                     ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-                        self.status_details(ctx, ui, p);
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        self.status_details(ui, p);
                     });
                 });
             });
     }
 
-    fn status_details(&self, ctx: &Context, ui: &mut egui::Ui, p: Palette) {
+    fn status_details(&self, ui: &mut egui::Ui, p: Palette) {
         let lang = self.language;
-        let status_font = FontId::proportional(12.0);
+        let font = FontId::proportional(12.0);
+        let mut first = true;
+        let mut item = |ui: &mut egui::Ui, text: String, color: Color32| {
+            if !first {
+                let (r, _) = ui.allocate_exact_size(vec2(1.0, 12.0), Sense::hover());
+                ui.painter().rect_filled(r, 0.0, p.border_subtle);
+            }
+            first = false;
+            ui.label(RichText::new(text).font(font.clone()).color(color));
+        };
         if self.loading {
-            ui.spinner();
-            ui.label(
-                RichText::new(lang.text("正在读取影像…", "Loading image…"))
-                    .font(status_font.clone())
-                    .color(p.text_secondary),
+            ui.add(egui::Spinner::new().size(12.0).color(p.accent));
+            item(
+                ui,
+                lang.text("正在读取影像…", "Loading image…").into(),
+                p.text_secondary,
             );
-        } else if let Content::Exam(exam) = &self.content {
-            ui.label(
-                RichText::new({
-                    let n = exam.index + 1;
-                    let total = exam.selection.stack(&exam.catalog).frames.len();
+        }
+        match &self.content {
+            Content::Empty if !self.loading => item(
+                ui,
+                lang.text("本地 · 只读", "Local files · Read-only").into(),
+                p.text_muted,
+            ),
+            Content::Slide(slide) => {
+                let base = slide.info.levels[0];
+                if let Some([x, y]) = self.hover.filter(|[x, y]| {
+                    *x >= 0.0
+                        && *y >= 0.0
+                        && *x < f64::from(base.width)
+                        && *y < f64::from(base.height)
+                }) && slide.associated_name.is_none()
+                {
+                    let text = match slide.info.mpp {
+                        Some([mx, my]) => {
+                            format!("X {:.1}  Y {:.1} μm", x * mx, y * my)
+                        }
+                        None => format!("X {x:.0}  Y {y:.0} px"),
+                    };
+                    item(ui, text, p.text_secondary);
+                }
+                if let Some(level) = slide.canvas.displayed_level
+                    && slide.associated_name.is_none()
+                {
+                    let l = slide.info.levels[level];
+                    item(
+                        ui,
+                        format!(
+                            "{} L{level} / {}  ·  {} × {}",
+                            lang.text("层级", "Level"),
+                            slide.info.levels.len(),
+                            l.width,
+                            l.height
+                        ),
+                        p.text_muted,
+                    );
+                }
+            }
+            Content::Raster(view) => {
+                let [w, h] = view.size();
+                if let Some([x, y]) = self
+                    .hover
+                    .filter(|[x, y]| *x >= 0.0 && *y >= 0.0 && *x < w && *y < h)
+                {
+                    item(ui, format!("X {x:.0}  Y {y:.0} px"), p.text_secondary);
+                }
+            }
+            Content::Exam(exam) => {
+                let n = exam.index + 1;
+                let total = exam.selection.stack(&exam.catalog).frames.len();
+                item(
+                    ui,
                     match lang {
                         Language::Chinese => format!("第 {n} / {total} 帧"),
                         Language::English => format!("Frame {n} of {total}"),
-                    }
-                })
-                .font(status_font.clone())
-                .color(p.text_secondary),
-            );
-            if let Some(shown) = exam.displayed_index.filter(|i| *i != exam.index) {
-                ui.label(
-                    RichText::new(match lang {
-                        Language::Chinese => format!("画布仍显示第 {} 帧", shown + 1),
-                        Language::English => format!("Showing frame {}", shown + 1),
-                    })
-                    .font(status_font.clone())
-                    .color(p.text_muted),
+                    },
+                    p.text_secondary,
                 );
+                if let Some(shown) = exam.displayed_index.filter(|i| *i != exam.index) {
+                    item(
+                        ui,
+                        match lang {
+                            Language::Chinese => format!("画布仍显示第 {} 帧", shown + 1),
+                            Language::English => format!("Showing frame {}", shown + 1),
+                        },
+                        p.text_muted,
+                    );
+                }
             }
+            Content::Empty => {}
         }
-        if !self.loading && !matches!(self.content, Content::Empty) {
-            ui.label(
-                RichText::new(format!(
-                    "{:.1}%",
-                    self.camera.pixel_scale() * f64::from(ctx.pixels_per_point()) * 100.0
-                ))
-                .font(status_font.clone())
-                .color(p.text_secondary),
-            );
-        } else if !self.loading {
-            ui.label(
-                RichText::new(lang.text("本地 · 只读", "Local files · Read-only"))
-                    .font(status_font.clone())
-                    .color(p.text_muted),
-            );
+        if let Some(size) = self.file_size {
+            item(ui, human_size(size), p.text_muted);
         }
         if let Some(error) = &self.error {
             let error = lang.diagnostic(error);
-            ui.add_space(4.0);
-            theme::toolbar_divider(ui, p);
-            ui.add_space(4.0);
+            if !first {
+                let (r, _) = ui.allocate_exact_size(vec2(1.0, 12.0), Sense::hover());
+                ui.painter().rect_filled(r, 0.0, p.border_subtle);
+            }
             ui.add(
-                egui::Label::new(RichText::new(&error).font(status_font).color(p.error_text))
-                    .truncate(),
+                egui::Label::new(RichText::new(&error).font(font).color(p.error_text)).truncate(),
             )
             .on_hover_text(error);
         }
@@ -537,30 +804,42 @@ impl Viewer {
 
     fn sidebar(&mut self, ctx: &Context) {
         let lang = self.language;
-        if !self.info || matches!(self.content, Content::Empty) {
-            return;
-        }
+        let shown = self.info && !matches!(self.content, Content::Empty);
         let p = self.theme.palette();
         let mut selected = None;
         let mut image = None;
         egui::SidePanel::right("info")
             .frame(theme::sidebar_frame(p))
-            .default_width(276.0)
-            .width_range(228.0..=360.0)
-            .show(ctx, |ui| {
+            .default_width(288.0)
+            .width_range(240.0..=380.0)
+            .show_animated(ctx, shown, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false; 2])
                     .show(ui, |ui| match &mut self.content {
                         Content::Raster(view) => view.sidebar(ui, &mut self.camera, lang, p),
                         Content::Slide(slide) => {
                             let base = slide.info.levels[0];
-                            theme::section_title(ui, p, lang.text("全片切片", "Whole Slide Image"));
+                            ui.add_space(8.0);
                             ui.label(
-                                RichText::new(&slide.info.format)
-                                    .font(FontId::proportional(12.5))
-                                    .color(p.accent_text),
+                                RichText::new(lang.text("全片切片", "Whole Slide Image"))
+                                    .size(15.0)
+                                    .strong()
+                                    .color(p.text_primary),
                             );
-                            ui.add_space(4.0);
+                            ui.add_space(2.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                for part in slide
+                                    .info
+                                    .format
+                                    .split(['·', '•', '/'])
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    theme::badge(ui, p, part);
+                                }
+                            });
+                            theme::section_title(ui, p, lang.text("属性", "Properties"));
                             theme::kv_row(
                                 ui,
                                 p,
@@ -572,7 +851,7 @@ impl Viewer {
                             theme::kv_row(
                                 ui,
                                 p,
-                                lang.text("原始层级", "Pyramid levels"),
+                                lang.text("金字塔层级", "Pyramid levels"),
                                 RichText::new(slide.info.levels.len().to_string())
                                     .font(FontId::proportional(12.5))
                                     .color(p.text_primary),
@@ -582,9 +861,13 @@ impl Viewer {
                                     ui,
                                     p,
                                     lang.text("像素间距", "Pixel spacing"),
-                                    RichText::new(format!("{x:.4} × {y:.4} μm"))
-                                        .font(FontId::proportional(12.5))
-                                        .color(p.text_primary),
+                                    RichText::new(if (x - y).abs() < 1e-6 {
+                                        format!("{x:.4} μm")
+                                    } else {
+                                        format!("{x:.4} × {y:.4} μm")
+                                    })
+                                    .font(FontId::proportional(12.5))
+                                    .color(p.text_primary),
                                 );
                             }
                             if slide.info.has_icc {
@@ -598,77 +881,47 @@ impl Viewer {
                                 );
                             }
                             if !slide.info.associated.is_empty() {
-                                theme::section_divider(ui, p);
                                 theme::section_title(ui, p, lang.text("图像", "Images"));
-                                if theme::selectable_row(
-                                    ui,
-                                    p,
-                                    slide.associated_name.is_none(),
-                                    lang.text("全片", "Whole slide"),
-                                )
-                                .clicked()
-                                {
-                                    image = Some(None);
-                                }
+                                let mut entries = vec![(
+                                    None,
+                                    lang.text("全片", "Whole slide").to_owned(),
+                                    slide
+                                        .canvas
+                                        .preview
+                                        .as_ref()
+                                        .map(|t| (t.id(), t.size_vec2())),
+                                )];
                                 for name in &slide.info.associated {
                                     let label = match name.as_str() {
-                                        "label" => lang.text("标签", "Slide label"),
+                                        "label" => lang.text("标签", "Label"),
                                         "macro" => lang.text("宏观图", "Overview"),
                                         "preview" | "thumbnail" => lang.text("缩略图", "Thumbnail"),
                                         _ => name,
                                     };
-                                    if theme::selectable_row(
-                                        ui,
-                                        p,
-                                        slide.associated_name.as_ref() == Some(name),
-                                        label,
-                                    )
-                                    .clicked()
-                                    {
-                                        image = Some(Some(name.clone()));
-                                    }
+                                    entries.push((
+                                        Some(name.clone()),
+                                        label.to_owned(),
+                                        slide.thumbnails.get(name).map(|t| (t.id(), t.size_vec2())),
+                                    ));
                                 }
-                            }
-                            if slide.associated_name.is_none() {
-                                theme::section_divider(ui, p);
-                                theme::section_title(
-                                    ui,
-                                    p,
-                                    lang.text("全景导航", "Slide navigator"),
-                                );
-                                slide.navigator.show(
-                                    ui,
-                                    &mut self.camera,
-                                    [base.width.into(), base.height.into()],
-                                    slide.canvas.preview.as_ref(),
-                                    lang,
-                                    p,
-                                );
-                                if let Some(target) = slide.requested.first().map(|tile| tile.level)
-                                {
-                                    let level = slide.canvas.displayed_level;
-                                    let label = match level {
-                                        Some(i) if i == target => format!("L{i}"),
-                                        Some(i) => format!("L{i} → L{target}"),
-                                        None => {
-                                            format!("{} → L{target}", lang.text("预览", "Preview"))
+                                let gap = 8.0;
+                                let w = ((ui.available_width() - gap) * 0.5).floor();
+                                let photo_h = (w * 0.7).round();
+                                for pair in entries.chunks(2) {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = gap;
+                                        for (name, label, texture) in pair {
+                                            let selected = slide.associated_name == *name;
+                                            if image_card(
+                                                ui, p, w, photo_h, label, *texture, selected,
+                                            )
+                                            .clicked()
+                                                && !selected
+                                            {
+                                                image = Some(name.clone());
+                                            }
                                         }
-                                    };
-                                    theme::kv_row(
-                                        ui,
-                                        p,
-                                        lang.text("当前层级", "Current level"),
-                                        label,
-                                    );
-                                    if let Some(i) = level {
-                                        let l = slide.info.levels[i];
-                                        theme::kv_row(
-                                            ui,
-                                            p,
-                                            lang.text("层级尺寸", "Level dimensions"),
-                                            format!("{} × {} px", l.width, l.height),
-                                        );
-                                    }
+                                    });
                                 }
                             }
                         }
@@ -911,10 +1164,189 @@ impl Viewer {
         }
     }
 
-    fn canvas(&mut self, ctx: &Context, actual_size: bool) {
+    /// Empty canvas: what to do next, plus recent files. Returns the chosen open action.
+    fn empty_state(&self, ui: &mut egui::Ui, rect: Rect, p: Palette) -> Option<OpenAction> {
+        let lang = self.language;
+        let painter = ui.painter_at(rect);
+        let dragging = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
+        if dragging {
+            let zone = rect.shrink(16.0);
+            painter.rect_filled(zone, theme::R_LG, p.selected_bg.gamma_multiply(0.6));
+            for side in [
+                [zone.left_top(), zone.right_top()],
+                [zone.right_top(), zone.right_bottom()],
+                [zone.right_bottom(), zone.left_bottom()],
+                [zone.left_bottom(), zone.left_top()],
+            ] {
+                painter.extend(egui::Shape::dashed_line(
+                    &side,
+                    Stroke::new(1.5_f32, p.accent),
+                    8.0,
+                    6.0,
+                ));
+            }
+        }
+        let (title, detail) = if dragging {
+            (
+                lang.text("松开以打开", "Release to open"),
+                lang.text(
+                    "支持全片切片、DICOM 与常见图片",
+                    "Whole slides, DICOM and images",
+                ),
+            )
+        } else if self.loading {
+            (
+                lang.text("正在打开影像", "Opening image…"),
+                lang.text("正在读取本地文件", "Reading local files…"),
+            )
+        } else if self.error.is_some() {
+            (
+                lang.text("无法打开影像", "Couldn’t open image"),
+                lang.text("详情见窗口底部状态栏", "See the status bar for details."),
+            )
+        } else {
+            (
+                lang.text("拖放影像到此处", "Drop an image here"),
+                lang.text(
+                    "支持 JPEG、PNG、WebP、全片切片与 DICOM",
+                    "JPEG, PNG, WebP, whole slides and DICOM",
+                ),
+            )
+        };
+        let show_actions = !dragging && !self.loading;
+        let recent: Vec<&PathBuf> = if show_actions {
+            self.recent.iter().take(5).collect()
+        } else {
+            Vec::new()
+        };
+        let width = 360.0_f32.min(rect.width() - 32.0);
+        let recent_h = if recent.is_empty() {
+            0.0
+        } else {
+            36.0 + recent.len() as f32 * 32.0 + 8.0
+        };
+        let height = 64.0 + 20.0 + 28.0 + 22.0 + if show_actions { 52.0 } else { 0.0 } + recent_h;
+        let column = Rect::from_center_size(rect.center(), vec2(width, height));
+        let mut action = None;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+            ui.vertical_centered(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let (r, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
+                ui.painter()
+                    .circle_filled(r.center(), 32.0, p.surface_popup);
+                if self.loading {
+                    egui::Spinner::new()
+                        .size(26.0)
+                        .color(p.accent)
+                        .paint_at(ui, Rect::from_center_size(r.center(), vec2(26.0, 26.0)));
+                } else {
+                    let o = r.center();
+                    let st = Stroke::new(1.8_f32, p.accent_text);
+                    ui.painter().rect_stroke(
+                        Rect::from_center_size(o, vec2(30.0, 16.0)),
+                        3.0,
+                        st,
+                        egui::StrokeKind::Middle,
+                    );
+                    ui.painter().circle_stroke(o + vec2(4.0, 0.0), 4.5, st);
+                    ui.painter()
+                        .line_segment([o + vec2(-8.0, -6.0), o + vec2(-8.0, 6.0)], st);
+                }
+                ui.add_space(20.0);
+                ui.label(RichText::new(title).size(19.0).color(p.text_primary));
+                ui.add_space(6.0);
+                ui.label(RichText::new(detail).size(12.5).color(p.text_secondary));
+                if show_actions {
+                    ui.add_space(20.0);
+                    let file = lang.text("打开文件", "Open File");
+                    let folder = lang.text("打开文件夹", "Open Folder");
+                    let measure = |t: &str| {
+                        ui.painter()
+                            .layout_no_wrap(
+                                t.to_owned(),
+                                FontId::proportional(13.0),
+                                p.text_primary,
+                            )
+                            .size()
+                            .x
+                            + 44.0
+                    };
+                    let total = measure(file) + measure(folder) + 8.0;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.add_space(((ui.available_width() - total) * 0.5).max(0.0));
+                        if theme::text_button(
+                            ui,
+                            p,
+                            Some(Icon::File),
+                            file,
+                            theme::ButtonKind::Primary,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            action = Some(OpenAction::File);
+                        }
+                        if theme::text_button(
+                            ui,
+                            p,
+                            Some(Icon::Folder),
+                            folder,
+                            theme::ButtonKind::Secondary,
+                            false,
+                        )
+                        .on_hover_text(
+                            lang.text("扫描 DICOM 检查目录", "Open a DICOM study folder"),
+                        )
+                        .clicked()
+                        {
+                            action = Some(OpenAction::Folder);
+                        }
+                    });
+                }
+                if !recent.is_empty() {
+                    ui.add_space(24.0);
+                    theme::surface(p)
+                        .inner_margin(egui::Margin::same(6))
+                        .show(ui, |ui| {
+                            ui.set_width(width - 14.0);
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.horizontal(|ui| {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(lang.text("最近打开", "Recent"))
+                                        .size(11.5)
+                                        .color(p.text_muted),
+                                );
+                            });
+                            ui.add_space(2.0);
+                            for path in recent {
+                                let parent = path.parent().map(file_name).unwrap_or_default();
+                                if theme::menu_item(
+                                    ui,
+                                    p,
+                                    Some(Icon::Clock),
+                                    &file_name(path),
+                                    &parent,
+                                )
+                                .on_hover_text(path.display().to_string())
+                                .clicked()
+                                {
+                                    action = Some(OpenAction::Recent(path.clone()));
+                                }
+                            }
+                        });
+                }
+            });
+        });
+        action
+    }
+
+    fn canvas(&mut self, ctx: &Context) {
         let lang = self.language;
         let p = self.theme.palette();
         let mut step = 0;
+        let mut open = None;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(p.canvas_bg))
             .show(ctx, |ui| {
@@ -948,39 +1380,24 @@ impl Viewer {
                     Content::Empty => None,
                 };
                 if matches!(&self.content, Content::Empty) {
-                    let center = rect.center();
-                    let title = if self.loading {
-                        lang.text("正在打开影像", "Opening image…")
-                    } else if self.error.is_some() {
-                        lang.text("无法打开影像", "Couldn’t open image")
-                    } else {
-                        lang.text("拖放影像到此处", "Drop an image here")
-                    };
-                    painter.text(
-                        center - vec2(0.0, 14.0),
-                        Align2::CENTER_CENTER,
-                        title,
-                        FontId::proportional(22.0),
-                        p.text_primary,
-                    );
-                    let detail = if self.loading {
-                        lang.text("正在读取本地文件", "Reading local files…")
-                    } else if self.error.is_some() {
-                        lang.text("详情见窗口底部", "See the status bar for details.")
-                    } else {
-                        lang.text(
-                            "支持 JPEG、PNG、WebP、全片切片与 DICOM",
-                            "Open JPEG, PNG, WebP, whole slides or DICOM.",
-                        )
-                    };
-                    painter.text(
-                        center + vec2(0.0, 18.0),
-                        Align2::CENTER_CENTER,
-                        detail,
-                        FontId::proportional(13.5),
-                        p.text_secondary,
-                    );
+                    self.hover = None;
+                    open = self.empty_state(ui, rect, p);
                     return;
+                }
+                let ready = match &self.content {
+                    Content::Raster(_) => true,
+                    Content::Slide(s) => s.associated_name.is_none() || s.associated.is_some(),
+                    Content::Exam(e) => e.frame.is_some(),
+                    Content::Empty => false,
+                };
+                let mut actual_size = false;
+                if let (Some(action), Some(size)) = (self.pending_zoom.take(), size) {
+                    match action {
+                        ZoomAction::Fit => self.camera.fit(rect, size),
+                        ZoomAction::Actual => actual_size = ready,
+                        ZoomAction::In => self.camera.zoom(1.25, rect.center(), rect, size),
+                        ZoomAction::Out => self.camera.zoom(0.8, rect.center(), rect, size),
+                    }
                 }
                 let (scroll, pinch, modifiers) =
                     ctx.input(|i| (i.raw_scroll_delta.y, i.zoom_delta(), i.modifiers));
@@ -1013,6 +1430,11 @@ impl Viewer {
                         self.camera.zoom(factor, anchor, rect, size);
                     }
                 }
+                self.hover = response
+                    .hover_pos()
+                    .filter(|_| size.is_some())
+                    .map(|pos| self.camera.unproject(rect, pos));
+                let mut busy = self.loading;
                 match &mut self.content {
                     Content::Raster(view) => {
                         view.draw(&painter, &response, &self.camera, rect, lang)
@@ -1035,11 +1457,10 @@ impl Viewer {
                             );
                             let geometry_changed =
                                 slide.navigator.update(self.camera.visible(rect));
-                            if self.info
-                                && (geometry_changed
-                                    || old_level != slide.canvas.displayed_level
-                                    || wanted.first().map(|t| t.level)
-                                        != slide.requested.first().map(|t| t.level))
+                            if geometry_changed
+                                || old_level != slide.canvas.displayed_level
+                                || wanted.first().map(|t| t.level)
+                                    != slide.requested.first().map(|t| t.level)
                             {
                                 ctx.request_repaint();
                             }
@@ -1052,9 +1473,7 @@ impl Viewer {
                                 self.ticket = self.worker.plan(Plan::Tiles(tiles));
                                 slide.requested = wanted;
                             }
-                        }
-                        if let Some(mpp) = draw_scale {
-                            scale_bar(&painter, rect, mpp / self.camera.pixel_scale(), p);
+                            busy |= slide.requested.iter().any(|t| slide.canvas.missing(t));
                         }
                     }
                     Content::Exam(exam) => {
@@ -1103,9 +1522,140 @@ impl Viewer {
                     }
                     Content::Empty => {}
                 }
+
+                // Floating controls along the canvas edges.
+                if busy {
+                    theme::progress_line(&painter, p, rect);
+                }
+                let compact = rect.width() < 420.0;
+                let bar_w = theme::zoom_bar_width(compact);
+                let bar = Rect::from_min_size(
+                    pos2(
+                        (rect.center().x - bar_w * 0.5).max(rect.left() + theme::EDGE),
+                        rect.bottom() - theme::EDGE - theme::CONTROL_H,
+                    ),
+                    vec2(bar_w, theme::CONTROL_H),
+                );
+                if size.is_some() && rect.height() > 160.0 {
+                    let ratio = self.camera.pixel_scale() * f64::from(ctx.pixels_per_point());
+                    if let Some(action) = theme::zoom_bar(
+                        ui,
+                        p,
+                        bar,
+                        ratio,
+                        ready,
+                        compact,
+                        [
+                            lang.text("适应", "Fit"),
+                            lang.text("适应窗口    F", "Fit to window    F"),
+                            lang.text("原始大小 · 按原图像素显示", "Actual size · native pixels"),
+                            lang.text("缩小    −", "Zoom out    −"),
+                            lang.text("放大    +", "Zoom in    +"),
+                        ],
+                    ) {
+                        self.pending_zoom = Some(action);
+                        ctx.request_repaint();
+                    }
+                }
+                if let Some(mpp) = draw_scale
+                    && let Some((w, label)) =
+                        theme::scale_bar_length(mpp / self.camera.pixel_scale(), 108.0)
+                    && rect.right() - bar.right() > w.max(56.0) + 2.0 * theme::EDGE + 8.0
+                {
+                    theme::scale_bar(
+                        &painter,
+                        p,
+                        pos2(rect.right() - theme::EDGE - 4.0, bar.bottom() - 12.0),
+                        w,
+                        label,
+                    );
+                }
+                if let Content::Slide(slide) = &mut self.content
+                    && slide.associated_name.is_none()
+                    && rect.width() >= 520.0
+                    && rect.height() >= 300.0
+                    && let Some(size) = size
+                {
+                    let width = 204.0;
+                    egui::Area::new(egui::Id::new("slide minimap"))
+                        .fixed_pos(pos2(
+                            rect.right() - theme::EDGE - width,
+                            rect.top() + theme::EDGE,
+                        ))
+                        .order(egui::Order::Middle)
+                        .show(ctx, |ui| {
+                            theme::surface(p).show(ui, |ui| {
+                                ui.set_width(width - 10.0);
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                let expanded = !self.nav_collapsed;
+                                let (head, toggle) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), theme::CONTROL_H - 10.0),
+                                    Sense::click(),
+                                );
+                                if toggle.hovered() {
+                                    ui.painter().rect_filled(head, theme::R_MD, p.hover_bg);
+                                }
+                                let color = if toggle.hovered() {
+                                    p.text_primary
+                                } else {
+                                    p.text_secondary
+                                };
+                                theme::optical_text(
+                                    ui.painter(),
+                                    head,
+                                    Some(head.left() + 10.0),
+                                    lang.text("全片导航", "Navigator").to_owned(),
+                                    FontId::proportional(13.0),
+                                    color,
+                                );
+                                let c = head.right_center() - vec2(14.0, 0.0);
+                                let dy = if expanded { -2.0 } else { 2.0 };
+                                ui.painter().add(egui::Shape::line(
+                                    vec![
+                                        c + vec2(-3.5, -dy),
+                                        c + vec2(0.0, dy),
+                                        c + vec2(3.5, -dy),
+                                    ],
+                                    Stroke::new(1.4_f32, color),
+                                ));
+                                if toggle
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    self.nav_collapsed = expanded;
+                                }
+                                if expanded {
+                                    slide.navigator.show(
+                                        ui,
+                                        &mut self.camera,
+                                        size,
+                                        slide.canvas.preview.as_ref(),
+                                        lang,
+                                        p,
+                                    );
+                                    ui.add_space(2.0);
+                                }
+                            });
+                        });
+                }
+                if let Some((text, at)) = &self.toast
+                    && !theme::toast(
+                        ctx,
+                        p,
+                        bar.center_top() - vec2(0.0, 12.0),
+                        (rect.width() - 120.0).clamp(180.0, 520.0),
+                        text,
+                        at.elapsed().as_secs_f32(),
+                    )
+                {
+                    self.toast = None;
+                }
             });
         if step != 0 {
             self.step(step);
+        }
+        if let Some(action) = open {
+            self.open_action(action);
         }
     }
 }
@@ -1113,6 +1663,17 @@ impl Viewer {
 impl eframe::App for Viewer {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
+        let error = self
+            .error
+            .as_ref()
+            .map(|e| self.language.diagnostic(e))
+            .unwrap_or_default();
+        if error != self.last_error {
+            if !error.is_empty() {
+                self.toast = Some((error.clone(), Instant::now()));
+            }
+            self.last_error = error;
+        }
         let path = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -1122,14 +1683,18 @@ impl eframe::App for Viewer {
         if let Some(path) = path {
             self.set_source(Some(path));
         }
-        if !ctx.wants_keyboard_input() {
-            let (open, folder, fit, next, previous) = ctx.input(|i| {
+        if !ctx.wants_keyboard_input() && !egui::Popup::is_any_open(ctx) {
+            let (open, folder, fit, next, previous, zoom_in, zoom_out, info) = ctx.input(|i| {
+                let plain = !i.modifiers.command && !i.modifiers.alt;
                 (
                     i.key_pressed(Key::O) && i.modifiers.command,
                     i.modifiers.shift,
-                    i.key_pressed(Key::F),
+                    i.key_pressed(Key::F) && plain,
                     i.key_pressed(Key::PageDown) || i.key_pressed(Key::ArrowDown),
                     i.key_pressed(Key::PageUp) || i.key_pressed(Key::ArrowUp),
+                    (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) && plain,
+                    i.key_pressed(Key::Minus) && plain,
+                    i.key_pressed(Key::I) && plain,
                 )
             });
             if open {
@@ -1138,6 +1703,15 @@ impl eframe::App for Viewer {
             if fit {
                 self.camera.auto_fit = true;
             }
+            if zoom_in {
+                self.pending_zoom = Some(ZoomAction::In);
+            }
+            if zoom_out {
+                self.pending_zoom = Some(ZoomAction::Out);
+            }
+            if info && !matches!(self.content, Content::Empty) {
+                self.info = !self.info;
+            }
             if next {
                 self.step(1);
             }
@@ -1145,11 +1719,70 @@ impl eframe::App for Viewer {
                 self.step(-1);
             }
         }
-        let actual_size = self.toolbar(ctx);
+        self.toolbar(ctx);
         self.status(ctx);
         self.sidebar(ctx);
-        self.canvas(ctx, actual_size);
+        self.canvas(ctx);
     }
+}
+
+/// Thumbnail card for the slide's main image and associated images.
+fn image_card(
+    ui: &mut egui::Ui,
+    p: Palette,
+    width: f32,
+    photo_h: f32,
+    label: &str,
+    texture: Option<(egui::TextureId, egui::Vec2)>,
+    selected: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, photo_h + 28.0), Sense::click());
+    let painter = ui.painter();
+    let hovered = response.hovered();
+    if selected {
+        painter.rect_filled(rect, theme::R_MD, p.selected_bg);
+    } else if hovered {
+        painter.rect_filled(rect, theme::R_MD, p.hover_bg);
+    }
+    let photo = Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(width - 8.0, photo_h - 4.0));
+    painter.rect_filled(photo, theme::R_SM, p.surface_control);
+    match texture {
+        Some((id, size)) => {
+            let inner = photo.shrink(4.0);
+            let scale = (inner.width() / size.x).min(inner.height() / size.y);
+            theme::rounded_image(
+                painter,
+                id,
+                Rect::from_center_size(inner.center(), size * scale),
+                3,
+            );
+        }
+        None => theme::paint_icon(painter, photo.center(), Icon::Image, p.text_muted),
+    }
+    if selected {
+        painter.rect_stroke(
+            photo,
+            theme::R_SM,
+            Stroke::new(1.5_f32, p.accent),
+            egui::StrokeKind::Outside,
+        );
+    }
+    let caption = Rect::from_min_max(pos2(rect.left(), photo.bottom()), rect.max);
+    theme::optical_text(
+        painter,
+        caption,
+        None,
+        label.to_owned(),
+        FontId::proportional(12.0),
+        if selected {
+            p.accent_text
+        } else if hovered {
+            p.text_primary
+        } else {
+            p.text_secondary
+        },
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn orientation(
@@ -1190,43 +1823,4 @@ fn orientation(
         );
         painter.text(pos, alignment, label, font, p.overlay_accent);
     }
-}
-
-fn scale_bar(painter: &egui::Painter, rect: Rect, units_per_point: f64, p: Palette) {
-    let desired = 105.0 * units_per_point;
-    let order = 10.0_f64.powf(desired.log10().floor());
-    let value = [1.0, 2.0, 5.0, 10.0]
-        .into_iter()
-        .map(|n| n * order)
-        .take_while(|n| *n <= desired)
-        .last()
-        .unwrap_or(order);
-    let width = (value / units_per_point) as f32;
-    if !width.is_finite() || width <= 0.0 {
-        return;
-    }
-    let text = if value >= 1000.0 {
-        format!("{} mm", value / 1000.0)
-    } else {
-        format!("{value} μm")
-    };
-    let start = rect.left_bottom() + vec2(16.0, -22.0);
-    let end = start + vec2(width, 0.0);
-    painter.rect_filled(
-        Rect::from_min_max(start - vec2(8.0, 23.0), end + vec2(24.0, 9.0)),
-        CornerRadius::same(5),
-        p.overlay_bg,
-    );
-    let stroke = Stroke::new(1.5_f32, p.overlay_text);
-    painter.line_segment([start, end], stroke);
-    for tick in [start, end] {
-        painter.line_segment([tick - vec2(0.0, 3.0), tick + vec2(0.0, 3.0)], stroke);
-    }
-    painter.text(
-        start - vec2(0.0, 6.0),
-        Align2::LEFT_BOTTOM,
-        text,
-        FontId::proportional(12.0),
-        p.overlay_text,
-    );
 }

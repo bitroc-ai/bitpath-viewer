@@ -46,13 +46,6 @@ impl Camera {
         self.auto_fit = false;
     }
 
-    pub fn scale_for_toolbar(&mut self, factor: f64, rect: Rect) {
-        if rect.is_positive() {
-            self.scale = (self.scale * factor).clamp(1e-9, self.scale.max(48.0));
-            self.auto_fit = false;
-        }
-    }
-
     pub fn pixel_scale(&self) -> f64 {
         self.scale
     }
@@ -99,6 +92,15 @@ impl Camera {
     pub fn center_on(&mut self, point: [f64; 2], size: [f64; 2]) {
         self.center = [point[0].clamp(0., size[0]), point[1].clamp(0., size[1])];
         self.auto_fit = false;
+    }
+
+    /// Image coordinates under a screen position.
+    pub fn unproject(&self, rect: Rect, pos: Pos2) -> [f64; 2] {
+        let offset = pos - rect.center();
+        [
+            self.center[0] + f64::from(offset.x) / self.scale,
+            self.center[1] + f64::from(offset.y) / self.scale,
+        ]
     }
 
     pub fn visible(&self, rect: Rect) -> [f64; 4] {

@@ -31,12 +31,23 @@ impl Navigator {
         lang: Language,
         p: Palette,
     ) {
+        // Follow the image aspect ratio so the card has no empty bands.
+        let height = (ui.available_width() * (size[1] / size[0]) as f32).clamp(60., 158.);
         let Some(texture) = preview else {
-            ui.label(lang.text("全景预览尚未就绪", "Overview unavailable"));
+            let (slot, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+            ui.painter().rect_filled(slot, 6., p.surface_control);
+            ui.painter().text(
+                slot.center(),
+                egui::Align2::CENTER_CENTER,
+                lang.text("正在生成全景预览…", "Preparing overview…"),
+                egui::FontId::proportional(12.),
+                p.text_muted,
+            );
             return;
         };
         let width = ui.available_width();
-        let (slot, _) = ui.allocate_exact_size(vec2(width, 158.), Sense::hover());
+        let (slot, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let scale = (width / size[0] as f32).min(slot.height() / size[1] as f32);
         let map = Rect::from_center_size(
             slot.center(),
@@ -48,7 +59,7 @@ impl Navigator {
             Sense::click_and_drag(),
         );
         let painter = ui.painter();
-        painter.rect_filled(slot, 3., p.canvas_bg);
+        painter.rect_filled(slot, 6., p.surface_control);
         painter.rect_filled(map, 0., Color32::WHITE);
         paint_texture(painter, texture, map);
         let Some([x0, y0, x1, y1]) = self.visible else {
@@ -73,21 +84,17 @@ impl Navigator {
             painter.rect_stroke(
                 frame,
                 0.,
-                Stroke::new(3.0_f32, Color32::BLACK),
+                Stroke::new(3.5_f32, Color32::WHITE),
                 StrokeKind::Inside,
             );
             painter.rect_stroke(
                 frame,
                 0.,
-                Stroke::new(1.5_f32, Color32::from_rgb(255, 203, 53)),
+                Stroke::new(1.8_f32, p.accent),
                 StrokeKind::Inside,
             );
             if frame.width().min(frame.height()) < 5. {
-                painter.circle_stroke(
-                    frame.center(),
-                    4.,
-                    Stroke::new(1.5_f32, Color32::from_rgb(255, 203, 53)),
-                );
+                painter.circle_stroke(frame.center(), 4., Stroke::new(1.8_f32, p.accent));
             }
         }
         if response.drag_started() {

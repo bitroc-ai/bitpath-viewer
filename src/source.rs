@@ -101,6 +101,8 @@ pub enum Event {
         data: Arc<dicom::GrayFrame>,
     },
     Associated(String, RgbaImage),
+    /// Small preview of an associated image (label, macro, thumbnail) for the info panel.
+    Thumbnail(String, RgbaImage),
     Failure(anyhow::Error),
 }
 
@@ -208,6 +210,17 @@ fn run(inbox: &Inbox, tx: &mpsc::SyncSender<(Ticket, Event)>, ctx: &egui::Contex
                     send(Event::Slide(slide.info.clone()), false);
                     let preview = slide.preview(|| cancelled(false));
                     send(Event::Preview(preview), false);
+                    for name in slide.info.associated.clone() {
+                        if cancelled(false) {
+                            break;
+                        }
+                        if let Ok(image) = slide.associated(&name) {
+                            let thumb = image::DynamicImage::ImageRgba8(image)
+                                .thumbnail(320, 240)
+                                .into_rgba8();
+                            send(Event::Thumbnail(name, thumb), false);
+                        }
+                    }
                     doc = Some(Document::Slide(slide));
                 }
                 Ok(Document::Raster(image)) => send(Event::Raster(image), false),
