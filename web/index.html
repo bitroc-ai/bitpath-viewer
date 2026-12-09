@@ -3,27 +3,61 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="下载 BitPath Viewer，在本地使用参考网格浏览病理全片，查看灰阶 DICOM 和 PNG 掩膜。">
-  <title>BitPath Viewer · 客户端下载</title>
+  <meta name="description" content="使用 BitPath Viewer 在本地快速浏览病理全片、DICOM 医学影像、常规图片与标注掩膜。" data-en="Quickly view whole slide images, DICOM scans, standard images and segmentation masks locally with BitPath Viewer.">
+  <title data-en="BitPath Viewer · Downloads">BitPath Viewer · 客户端下载</title>
   <link rel="icon" href="./icon.png">
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
-  <header><a class="brand" href="./"><img src="./icon.png" alt="">BitPath Viewer</a><a href="#downloads">客户端下载 ↓</a></header>
+  <header>
+    <a class="brand" href="./"><img src="./icon.png" alt="">BitPath Viewer</a>
+    <a class="download-link" href="#downloads" data-en="Downloads ↓">客户端下载 ↓</a>
+    <button id="language" type="button" lang="en" hidden>English</button>
+  </header>
   <main>
     <section class="hero" aria-labelledby="product">
       <div class="intro"><span class="version">$tag</span><h1 id="product">BitPath Viewer</h1>
-        <p class="lead">在本地，细看每一张切片。</p>
-        <p class="details">从超大病理全片到 DICOM 医学影像，再到常规图片与标注掩膜，一个软件快速浏览。影像全程在本地处理，保护数据安全。</p>
-        <a class="primary" href="#downloads">选择平台下载 <span aria-hidden="true">↓</span></a>
+        <p class="lead" data-en="Explore every slide in detail, right on your device.">在本地，细看每一张切片。</p>
+        <p class="details" data-en="Quickly browse gigapixel slides, DICOM scans, standard images and segmentation masks in one viewer. All image processing stays on your device to keep your data private.">从超大病理全片到 DICOM 医学影像，再到常规图片与标注掩膜，一个软件快速浏览。影像全程在本地处理，保护数据安全。</p>
+        <a class="primary" href="#downloads"><span data-en="Choose your platform">选择平台下载</span> <span aria-hidden="true">↓</span></a>
       </div>
-      <figure><img class="preview" src="./viewer.webp" width="1890" height="1230" alt="BitPath Viewer 简体中文夜间界面，病理全片上显示 250 μm 参考网格，右侧显示全片导航和切片信息"></figure>
+      <figure><img class="preview" src="./viewer.webp" width="1890" height="1230" data-en="BitPath Viewer in dark mode showing a whole slide image with a 250 μm grid, slide navigator and slide details." alt="BitPath Viewer 简体中文夜间界面，病理全片上显示 250 μm 参考网格，右侧显示全片导航和切片信息"></figure>
     </section>
     <section id="downloads" aria-labelledby="download-title">
-      <h2 id="download-title">客户端下载</h2><p>按操作系统和处理器选择安装包。</p>
+      <h2 id="download-title" data-en="Downloads">客户端下载</h2><p data-en="Choose the installer for your operating system and processor.">按操作系统和处理器选择安装包。</p>
       <div class="cards">$cards</div>
     </section>
   </main>
   <footer><strong>BitPath Viewer</strong><span>$tag</span></footer>
+  <script>
+    const toggle = document.getElementById('language');
+    const preference = 'bitpath-viewer.language';
+    const translations = Array.from(document.querySelectorAll('[data-en]'), element => {
+      const property = element.matches('meta') ? 'content' : element.matches('img') ? 'alt' : 'textContent';
+      return { element, property, zh: element[property], en: element.dataset.en };
+    });
+
+    function setLanguage(language) {
+      document.documentElement.lang = language;
+      const english = language === 'en';
+      for (const { element, property, zh, en } of translations) {
+        element[property] = english ? en : zh;
+      }
+      toggle.lang = english ? 'zh-CN' : 'en';
+      toggle.textContent = english ? '中文' : 'English';
+    }
+
+    let initial = navigator.language.startsWith('en') ? 'en' : 'zh-CN';
+    try {
+      const saved = localStorage.getItem(preference);
+      if (saved === 'en' || saved === 'zh-CN') initial = saved;
+    } catch { /* Storage can be disabled. */ }
+    setLanguage(initial);
+    toggle.hidden = false;
+    toggle.addEventListener('click', () => {
+      setLanguage(toggle.lang);
+      try { localStorage.setItem(preference, document.documentElement.lang); } catch {}
+    });
+  </script>
 </body>
 </html>
