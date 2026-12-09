@@ -68,6 +68,7 @@ pub struct Viewer {
     /// Image coordinates under the pointer, refreshed by the canvas each frame.
     hover: Option<[f64; 2]>,
     pending_zoom: Option<ZoomAction>,
+    grid: crate::grid::ReferenceGrid,
     nav_collapsed: bool,
     toast: Option<(String, Instant)>,
     last_error: String,
@@ -188,6 +189,7 @@ impl Viewer {
             file_size: None,
             hover: None,
             pending_zoom: None,
+            grid: Default::default(),
             nav_collapsed: false,
             toast: None,
             last_error: String::new(),
@@ -615,6 +617,11 @@ impl Viewer {
                                 self.info = !self.info;
                             }
                         });
+                        if let Content::Slide(slide) = &self.content
+                            && slide.associated_name.is_none()
+                        {
+                            self.grid.controls(ui, lang, slide.info.mpp.is_some());
+                        }
                         let right_start = ui.min_rect().left();
                         if let Some(path) = &self.path {
                             self.title(ui, p, path, bar, left_end + 16.0, right_start - 16.0);
@@ -1455,6 +1462,19 @@ impl Viewer {
                                 &slide.info,
                                 ctx.pixels_per_point(),
                             );
+                            if self.grid.enabled
+                                && let Some(size) = size
+                            {
+                                self.grid.draw(
+                                    &painter,
+                                    &self.camera,
+                                    rect,
+                                    size,
+                                    slide.info.mpp,
+                                    self.hover,
+                                    lang,
+                                );
+                            }
                             let geometry_changed =
                                 slide.navigator.update(self.camera.visible(rect));
                             if geometry_changed

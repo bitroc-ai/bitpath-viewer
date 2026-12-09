@@ -5,6 +5,7 @@
 
 mod app;
 mod dicom;
+mod grid;
 mod i18n;
 mod navigator;
 mod raster;
