@@ -144,6 +144,14 @@ pub fn apply_theme(ctx: &Context, mode: ThemeMode) {
     } else {
         egui::Theme::Light
     });
+    // Keep the native window appearance in sync with the app theme. On macOS this colors the
+    // title bar that slides down over the toolbar in full screen; left at the system default it
+    // can flash a white strip over a dark toolbar.
+    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(if p.dark {
+        egui::SystemTheme::Dark
+    } else {
+        egui::SystemTheme::Light
+    }));
 
     let mut style = egui::Style::default();
     let mut visuals = if p.dark {
@@ -397,6 +405,7 @@ pub enum Icon {
     Folder,
     Clock,
     Image,
+    Grid,
 }
 
 pub fn paint_icon(painter: &egui::Painter, o: egui::Pos2, icon: Icon, c: Color32) {
@@ -497,6 +506,18 @@ pub fn paint_icon(painter: &egui::Painter, o: egui::Pos2, icon: Icon, c: Color32
                 pt(6.0, 4.0),
             ]);
             painter.circle_filled(pt(3.0, -2.5), 1.3, c);
+        }
+        Icon::Grid => {
+            painter.rect_stroke(
+                Rect::from_center_size(o, vec2(13.0, 13.0)),
+                2.0,
+                st,
+                StrokeKind::Middle,
+            );
+            for d in [-2.2, 2.2] {
+                painter.line_segment([pt(d, -6.5), pt(d, 6.5)], st);
+                painter.line_segment([pt(-6.5, d), pt(6.5, d)], st);
+            }
         }
     }
 }
@@ -923,8 +944,113 @@ pub enum ZoomAction {
     In,
 }
 
-pub fn zoom_bar_width(compact: bool) -> f32 {
-    if compact { 92.0 } else { 236.0 }
+/// Width of the optional grid segment at the right end of the zoom bar:
+/// divider, toggle and (outside compact mode) the spacing menu.
+fn grid_segment_width(compact: bool) -> f32 {
+    if compact { 42.0 } else { 108.0 }
+}
+
+pub fn zoom_bar_width(compact: bool, grid: bool) -> f32 {
+    let base = if compact { 92.0 } else { 236.0 };
+    if grid {
+        base + grid_segment_width(compact)
+    } else {
+        base
+    }
+}
+
+/// Grid segment drawn inside a zoom bar sized with `zoom_bar_width(compact, true)`.
+/// Returns the toggle and, outside compact mode, the spacing menu button for a popup anchor.
+pub fn zoom_bar_grid(
+    ui: &Ui,
+    p: Palette,
+    bar: Rect,
+    compact: bool,
+    enabled: bool,
+    spacing: &str,
+    tips: [&str; 2],
+) -> (Response, Option<Response>) {
+    let x0 = bar.right() - 4.0 - grid_segment_width(compact);
+    let divider_x = x0 + 4.0;
+    ui.painter().line_segment(
+        [
+            pos2(divider_x, bar.top() + 12.0),
+            pos2(divider_x, bar.bottom() - 12.0),
+        ],
+        Stroke::new(1.0_f32, p.border_subtle),
+    );
+    let h = CONTROL_H - 8.0;
+    let toggle_rect = Rect::from_min_size(pos2(x0 + 8.0, bar.top() + 4.0), vec2(34.0, h));
+    let toggle = ui
+        .interact(
+            toggle_rect,
+            ui.id().with("grid-toggle"),
+            Sense::click_and_drag(),
+        )
+        .on_hover_text(tips[0]);
+    let fill = if enabled {
+        Some(if toggle.hovered() {
+            p.selected_hover_bg
+        } else {
+            p.selected_bg
+        })
+    } else if toggle.hovered() {
+        Some(p.hover_bg)
+    } else {
+        None
+    };
+    if let Some(fill) = fill {
+        ui.painter().rect_filled(toggle_rect, R_MD, fill);
+    }
+    let ink = if enabled {
+        p.accent_text
+    } else if toggle.hovered() {
+        p.text_primary
+    } else {
+        p.text_secondary
+    };
+    paint_icon(ui.painter(), toggle_rect.center(), Icon::Grid, ink);
+    if toggle.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if compact {
+        return (toggle, None);
+    }
+
+    let menu_rect =
+        Rect::from_min_size(pos2(toggle_rect.right(), toggle_rect.top()), vec2(66.0, h));
+    let menu = ui
+        .interact(
+            menu_rect,
+            ui.id().with("grid-spacing"),
+            Sense::click_and_drag(),
+        )
+        .on_hover_text(tips[1]);
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&menu));
+    if menu.hovered() || open {
+        ui.painter().rect_filled(menu_rect, R_MD, p.hover_bg);
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let fg = if menu.hovered() || open {
+        p.text_primary
+    } else {
+        p.text_secondary
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(spacing.to_owned(), FontId::proportional(12.5), fg);
+    let chevron_w = 12.0;
+    let left = (menu_rect.center().x - (galley.size().x + chevron_w) * 0.5).round();
+    let y = optical_text_y(menu_rect, &galley);
+    let text_right = left + galley.size().x;
+    ui.painter().galley(pos2(left, y), galley, fg);
+    // Upward chevron: the menu opens above the bar.
+    let c = pos2(text_right + 4.0 + 3.5, menu_rect.center().y);
+    ui.painter().add(egui::Shape::line(
+        vec![c + vec2(-3.5, 1.5), c + vec2(0.0, -2.0), c + vec2(3.5, 1.5)],
+        Stroke::new(1.4_f32, p.text_secondary),
+    ));
+    (toggle, Some(menu))
 }
 
 /// "0.78%", "12.5%", "400%": precision that suits the magnitude.

@@ -552,6 +552,11 @@ impl Viewer {
         let lang = self.language;
         let p = self.theme.palette();
         let mac = cfg!(target_os = "macos");
+        // In macOS full screen the traffic lights are hidden; they only reappear on an overlay
+        // title bar that slides down when the pointer reaches the top edge. The toolbar then
+        // owns the full width and stops acting as a title bar.
+        let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        let title_bar = mac && !fullscreen;
         let mut theme_changed = false;
         let mut action = None;
         egui::TopBottomPanel::top("toolbar")
@@ -562,7 +567,7 @@ impl Viewer {
             .show(ctx, |ui| {
                 let bar = ui.max_rect();
                 // The toolbar doubles as the macOS title bar: drag to move, double-click to zoom.
-                if mac {
+                if title_bar {
                     let title =
                         ui.interact(bar, ui.id().with("title bar"), Sense::click_and_drag());
                     if title.drag_started_by(egui::PointerButton::Primary) {
@@ -575,7 +580,7 @@ impl Viewer {
                 }
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    if mac {
+                    if title_bar {
                         // Clear the traffic lights (they end ~70 pt from the window edge).
                         ui.add_space(72.0);
                     }
@@ -617,11 +622,6 @@ impl Viewer {
                                 self.info = !self.info;
                             }
                         });
-                        if let Content::Slide(slide) = &self.content
-                            && slide.associated_name.is_none()
-                        {
-                            self.grid.controls(ui, lang, slide.info.mpp.is_some());
-                        }
                         let right_start = ui.min_rect().left();
                         if let Some(path) = &self.path {
                             self.title(ui, p, path, bar, left_end + 16.0, right_start - 16.0);
@@ -1548,7 +1548,12 @@ impl Viewer {
                     theme::progress_line(&painter, p, rect);
                 }
                 let compact = rect.width() < 420.0;
-                let bar_w = theme::zoom_bar_width(compact);
+                // The reference grid lives in the zoom bar, only for the main slide image.
+                let grid_calibrated = match &self.content {
+                    Content::Slide(s) if s.associated_name.is_none() => Some(s.info.mpp.is_some()),
+                    _ => None,
+                };
+                let bar_w = theme::zoom_bar_width(compact, grid_calibrated.is_some());
                 let bar = Rect::from_min_size(
                     pos2(
                         (rect.center().x - bar_w * 0.5).max(rect.left() + theme::EDGE),
@@ -1575,6 +1580,28 @@ impl Viewer {
                     ) {
                         self.pending_zoom = Some(action);
                         ctx.request_repaint();
+                    }
+                    if let Some(calibrated) = grid_calibrated {
+                        let (toggle, menu) = theme::zoom_bar_grid(
+                            ui,
+                            p,
+                            bar,
+                            compact,
+                            self.grid.enabled,
+                            self.grid.spacing_label(calibrated),
+                            [
+                                lang.text("参考网格    G", "Reference grid    G"),
+                                lang.text("网格间距", "Grid spacing"),
+                            ],
+                        );
+                        if toggle.clicked() {
+                            self.grid.enabled = !self.grid.enabled;
+                        }
+                        if let Some(menu) = menu {
+                            egui::Popup::menu(&menu)
+                                .align(egui::RectAlign::TOP_START)
+                                .show(|ui| self.grid.spacing_menu(ui, p, lang, calibrated));
+                        }
                     }
                 }
                 if let Some(mpp) = draw_scale
@@ -1704,19 +1731,27 @@ impl eframe::App for Viewer {
             self.set_source(Some(path));
         }
         if !ctx.wants_keyboard_input() && !egui::Popup::is_any_open(ctx) {
-            let (open, folder, fit, next, previous, zoom_in, zoom_out, info) = ctx.input(|i| {
-                let plain = !i.modifiers.command && !i.modifiers.alt;
-                (
-                    i.key_pressed(Key::O) && i.modifiers.command,
-                    i.modifiers.shift,
-                    i.key_pressed(Key::F) && plain,
-                    i.key_pressed(Key::PageDown) || i.key_pressed(Key::ArrowDown),
-                    i.key_pressed(Key::PageUp) || i.key_pressed(Key::ArrowUp),
-                    (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) && plain,
-                    i.key_pressed(Key::Minus) && plain,
-                    i.key_pressed(Key::I) && plain,
-                )
-            });
+            let (open, folder, fit, next, previous, zoom_in, zoom_out, info, grid) =
+                ctx.input(|i| {
+                    let plain = !i.modifiers.command && !i.modifiers.alt;
+                    (
+                        i.key_pressed(Key::O) && i.modifiers.command,
+                        i.modifiers.shift,
+                        i.key_pressed(Key::F) && plain,
+                        i.key_pressed(Key::PageDown) || i.key_pressed(Key::ArrowDown),
+                        i.key_pressed(Key::PageUp) || i.key_pressed(Key::ArrowUp),
+                        (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) && plain,
+                        i.key_pressed(Key::Minus) && plain,
+                        i.key_pressed(Key::I) && plain,
+                        i.key_pressed(Key::G) && plain,
+                    )
+                });
+            if grid
+                && let Content::Slide(slide) = &self.content
+                && slide.associated_name.is_none()
+            {
+                self.grid.enabled = !self.grid.enabled;
+            }
             if open {
                 self.open_dialog(folder);
             }

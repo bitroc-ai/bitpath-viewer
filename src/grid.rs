@@ -1,4 +1,8 @@
-use crate::{i18n::Language, render::Camera};
+use crate::{
+    i18n::Language,
+    render::Camera,
+    theme::{self, Palette},
+};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Stroke, vec2};
 
 const PHYSICAL: [(f64, &str); 4] = [
@@ -31,21 +35,43 @@ impl Default for ReferenceGrid {
 }
 
 impl ReferenceGrid {
-    pub fn controls(&mut self, ui: &mut egui::Ui, lang: Language, calibrated: bool) {
+    /// Current spacing label, e.g. "1 mm" or "512 px" when the slide has no MPP.
+    pub fn spacing_label(&self, calibrated: bool) -> &'static str {
+        if calibrated {
+            PHYSICAL[self.physical].1
+        } else {
+            PIXELS[self.pixels].1
+        }
+    }
+
+    /// Spacing choices for the zoom bar popup; picking one also turns the grid on.
+    pub fn spacing_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: Palette,
+        lang: Language,
+        calibrated: bool,
+    ) {
         let (choices, selected) = if calibrated {
             (&PHYSICAL, &mut self.physical)
         } else {
             (&PIXELS, &mut self.pixels)
         };
-        ui.menu_button(choices[*selected].1, |ui| {
-            for (i, (_, label)) in choices.iter().enumerate() {
-                if ui.selectable_value(selected, i, *label).clicked() {
-                    self.enabled = true;
-                    ui.close();
-                }
+        ui.set_min_width(132.0);
+        if !calibrated {
+            ui.label(
+                egui::RichText::new(lang.text("未标定 · 按像素", "Uncalibrated · pixels"))
+                    .size(11.5)
+                    .color(p.text_muted),
+            );
+        }
+        for (i, (_, label)) in choices.iter().enumerate() {
+            if theme::selectable_row(ui, p, *selected == i, label).clicked() {
+                *selected = i;
+                self.enabled = true;
+                ui.close();
             }
-        });
-        ui.toggle_value(&mut self.enabled, lang.text("网格", "Grid"));
+        }
     }
 
     fn geometry(&self, mpp: Option<[f64; 2]>) -> ([f64; 2], &'static str) {
