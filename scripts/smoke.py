@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the packaged executable against prepared fixtures."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -52,8 +53,10 @@ def main():
         run(exe, root / f"tiles.{suffix}", [codec, "2 levels", "detail: 256 × 256 · 65536", "edge: 68 × 28 · 1904"])
     if (root / "ct-jpeg2000-lossy.dcm").is_file():
         run(exe, root / "ct-jpeg2000-lossy.dcm", ["1.2.840.10008.1.2.4.91"])
-    if (root / "cmu-small.svs").is_file():
-        run(exe, root / "cmu-small.svs", ["OpenSlide · aperio", "preview:", "detail:", "edge:"])
+    slide = Path(__file__).resolve().parent / "fixtures/CMU-1-Small-Region.svs"
+    if hashlib.sha256(slide.read_bytes()).hexdigest() != "ed92d5a9f2e86df67640d6f92ce3e231419ce127131697fbbce42ad5e002c8a7":
+        raise ValueError(f"Unexpected checksum for {slide}")
+    run(exe, slide, ["OpenSlide · aperio", "preview:", "detail:", "edge:"])
 
 
 if __name__ == "__main__":

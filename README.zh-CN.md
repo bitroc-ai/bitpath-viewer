@@ -66,7 +66,7 @@ cargo test --locked
 
 打包需要 Python 3。在 macOS 上用 Bash 运行 [scripts/package-macos.sh](scripts/package-macos.sh)。在 Windows 上安装 NSIS，再用 PowerShell 7 运行 [scripts/package-windows.ps1](scripts/package-windows.ps1)。脚本会校验下载的 OpenSlide 文件，并将安装包写入 `dist/`。
 
-发布前，将 `Cargo.toml` 和 `Cargo.lock` 中的项目版本同步，在 GitHub 仓库中将 Pages 的发布源设为 **GitHub Actions**，并在部署环境中允许发布标签。推送与版本匹配的新标签 `vMAJOR.MINOR.PATCH` 后，[发布工作流](.github/workflows/packages.yml) 会为 Apple Silicon 和 Intel Mac 分别构建 DMG，并生成 Windows x64 安装包。工作流使用包内的可执行文件检查像素值和切片顺序，通过后将安装包部署到 GitHub Pages。要在本机预览下载页，运行 `python3 web/build.py`，然后打开 `dist/site/index.html`。
+发布前，将 `Cargo.toml` 和 `Cargo.lock` 中的项目版本同步，在 GitHub 仓库中将 Pages 的发布源设为 **GitHub Actions**，并在部署环境中仅允许 `v*` 标签。只有推送以 `v` 开头的新标签才会触发工作流，推送到 `main` 或提交 PR 均不会触发。标签须与项目版本匹配，例如 `v0.3.0`，补丁号为零时也可省略，例如 `1.0.0` 可用 `v1.0`。验证通过后，[发布工作流](.github/workflows/packages.yml) 会为 Apple Silicon 和 Intel Mac 分别构建 DMG，并生成 Windows x64 安装包。工作流使用包内的可执行文件检查像素值和切片顺序，通过后将安装包部署到 GitHub Pages。要在本机预览下载页，运行 `python3 web/build.py`，然后打开 `dist/site/index.html`。
 
 ## 许可证
 

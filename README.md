@@ -66,7 +66,7 @@ cargo test --locked
 
 To build an installer, install Python 3 and run [scripts/package-macos.sh](scripts/package-macos.sh) with Bash, or [scripts/package-windows.ps1](scripts/package-windows.ps1) with PowerShell 7 and NSIS. Both scripts verify the OpenSlide download and write the installer to `dist/`.
 
-For a release, sync the package version in `Cargo.toml` and `Cargo.lock`, then push a new matching `vMAJOR.MINOR.PATCH` tag. The [release workflow](.github/workflows/packages.yml) builds Apple Silicon and Intel DMGs and a Windows x64 installer, runs pixel and slice-order checks against the packaged executables, and deploys the installers to GitHub Pages. Set the repository’s Pages source to **GitHub Actions** and allow release tags in the deployment environment. To preview the download site locally, run `python3 web/build.py` and open `dist/site/index.html`.
+Only pushing a new `v*` tag starts packaging and deployment. Pushes to `main` and pull requests do not trigger the workflow. Sync the package version in `Cargo.toml` and `Cargo.lock` before tagging. Use `vMAJOR.MINOR.PATCH` (e.g. `v0.3.0`) or omit a zero patch (`v1.0` for `1.0.0`). The [release workflow](.github/workflows/packages.yml) builds Apple Silicon and Intel DMGs and a Windows x64 installer, runs pixel and slice-order checks against the packaged executables, and deploys the installers to GitHub Pages. Set the repository’s Pages source to **GitHub Actions** and allow only `v*` tags in the deployment environment. To preview the download site locally, run `python3 web/build.py` and open `dist/site/index.html`.
 
 ## License
 

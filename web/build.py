@@ -16,13 +16,20 @@ PLATFORMS = [
 
 def build():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tag")
+    tags = parser.add_mutually_exclusive_group()
+    tags.add_argument("--tag")
+    tags.add_argument("--check-tag", help="validate a release tag without building the site")
     parser.add_argument("--packages", type=Path)
     parser.add_argument("--output", type=Path, default=ROOT / "dist/site")
     args = parser.parse_args()
     version = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(), re.M)[1]
-    if args.tag and (args.tag != f"v{version}" or not re.fullmatch(r"v\d+\.\d+\.\d+", args.tag)):
-        parser.error(f"tag must match package version v{version} (vX.Y.Z)")
+    tag = args.check_tag if args.check_tag is not None else args.tag
+    if tag is not None:
+        normalized = tag + ".0" if re.fullmatch(r"v[0-9]+\.[0-9]+", tag) else tag
+        if normalized != f"v{version}" or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", normalized):
+            parser.error(f"tag must match v{version} (a zero patch may be omitted)")
+        if args.check_tag is not None:
+            return
     if bool(args.tag) != bool(args.packages):
         parser.error("--tag and --packages must be supplied together")
 

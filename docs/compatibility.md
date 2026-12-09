@@ -45,4 +45,4 @@ python scripts/make-smoke-fixtures.py smoke-fixtures --lossy-jpeg2000
 python scripts/smoke.py "/path/to/bitpath-viewer" smoke-fixtures
 ```
 
-The [CI workflow](../.github/workflows/packages.yml) also downloads a checksum-pinned Aperio slide to exercise the bundled OpenSlide runtime.
+The smoke test verifies the SHA-256 digest of [CMU-1-Small-Region.svs](../scripts/fixtures/CMU-1-Small-Region.svs) and opens it with the bundled OpenSlide runtime. This [CC0 Aperio sample](https://openslide.cs.cmu.edu/download/openslide-testdata/Aperio/) is included in the repository so the test runs offline.
