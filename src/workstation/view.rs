@@ -127,24 +127,50 @@ impl Desk {
         let mut jump = false;
         if response.hovered() {
             let (dy, shift) = ui.input(|i| (i.raw_scroll_delta.y, i.modifiers.shift));
-            if dy != 0. {
-                if is3 {
-                    self.zoom3 = (self.zoom3 * (dy * 0.008).exp()).clamp(0.25, 8.);
-                } else if shift {
-                    pane.zoom = (pane.zoom * (dy * 0.008).exp()).clamp(0.2, 16.);
-                    changed = true;
-                } else {
-                    let next = pane.point + n * (step * dy.signum());
-                    if grid.contains(next) {
-                        pane.point = if native {
-                            grid.snap(next).unwrap_or(next)
-                        } else {
-                            next
-                        };
+            if is3 || shift {
+                if dy != 0. {
+                    if is3 {
+                        self.zoom3 = (self.zoom3 * (dy * 0.008).exp()).clamp(0.25, 8.);
+                    } else {
+                        pane.zoom = (pane.zoom * (dy * 0.008).exp()).clamp(0.2, 16.);
                         changed = true;
                     }
+                    ui.ctx().request_repaint();
                 }
-                ui.ctx().request_repaint();
+            } else {
+                let remainder = &mut pane.scroll_remainder[if native { 0 } else { i }];
+                ui.input(|input| {
+                    for event in &input.events {
+                        let egui::Event::MouseWheel { unit, delta, .. } = event else {
+                            continue;
+                        };
+                        let lines = match unit {
+                            egui::MouseWheelUnit::Point => delta.y / 35.,
+                            egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => delta.y,
+                        };
+                        if *remainder * lines < 0. {
+                            *remainder = 0.;
+                        }
+                        *remainder += lines;
+                        let steps = remainder.trunc() as i32;
+                        *remainder -= steps as f32;
+                        for _ in 0..steps.unsigned_abs() {
+                            let next = pane.point + n * (step * steps.signum() as f32);
+                            if !grid.contains(next) {
+                                break;
+                            }
+                            pane.point = if native {
+                                grid.snap(next).unwrap_or(next)
+                            } else {
+                                next
+                            };
+                            changed = true;
+                        }
+                    }
+                });
+                if changed {
+                    ui.ctx().request_repaint();
+                }
             }
         }
         let delta = ui.input(|i| i.pointer.delta());
