@@ -51,6 +51,9 @@ enum Content {
 }
 
 pub struct Viewer {
+    desk: Option<crate::workstation::Desk>,
+    render_state: eframe::egui_wgpu::RenderState,
+    cine: crate::workstation::cine::Cine,
     worker: Worker,
     gpu: GrayGpu,
     ticket: Ticket,
@@ -203,6 +206,9 @@ impl Viewer {
         theme::install_fonts(ctx);
         theme::apply_theme(ctx, theme);
         let mut app = Self {
+            desk: None,
+            render_state: cc.wgpu_render_state.clone().expect("wgpu required"),
+            cine: Default::default(),
             worker: Worker::new(ctx.clone()),
             gpu: GrayGpu::new(
                 cc.wgpu_render_state
@@ -236,6 +242,8 @@ impl Viewer {
     }
 
     fn set_source(&mut self, path: Option<PathBuf>) {
+        self.desk = None;
+        self.cine = Default::default();
         self.ticket = self.worker.set_source(path.clone());
         self.content = Content::Empty;
         self.camera = Camera::default();
@@ -372,11 +380,16 @@ impl Viewer {
                         }
                     }
                 }
-                Event::Frame { index, data } if ticket == self.ticket => {
+                Event::Frame {
+                    selection,
+                    index,
+                    data,
+                } if ticket == self.ticket => {
                     self.loading = false;
                     if let Content::Exam(exam) = &mut self.content {
                         match self.gpu.upload(&data) {
                             Ok(texture) => {
+                                exam.selection = selection;
                                 exam.index = index;
                                 exam.displayed_index = Some(index);
                                 if exam.window.is_none()
@@ -429,6 +442,7 @@ impl Viewer {
     }
 
     fn request_frame(&mut self, selection: Selection, index: usize, reset: bool) {
+        self.cine.play = false;
         let Content::Exam(exam) = &mut self.content else {
             return;
         };
@@ -441,8 +455,11 @@ impl Viewer {
             exam.scroll = 0.0;
             self.camera.auto_fit = true;
         }
-        exam.selection = selection;
-        exam.index = index;
+        // Keep the displayed phase and its geometry together until the new frame arrives.
+        if reset || exam.selection == selection {
+            exam.selection = selection;
+            exam.index = index;
+        }
         self.ticket = self.worker.plan(Plan::Frame {
             selection,
             index,
@@ -630,6 +647,30 @@ impl Viewer {
                     egui::Popup::menu(&open).show(|ui| {
                         action = self.open_menu(ui, p);
                     });
+                    if let Content::Exam(exam) = &self.content {
+                        let label = if self.desk.is_some() {
+                            lang.text("返回原片", "Original images")
+                        } else {
+                            lang.text("重建与对照", "MPR / Compare")
+                        };
+                        if ui.small_button(label).clicked() {
+                            self.cine.play = false;
+                            if let Some(desk) = self.desk.take() {
+                                if let Some((sel, index)) = desk.original() {
+                                    let reset = sel != exam.selection;
+                                    self.request_frame(sel, index, reset);
+                                }
+                            } else {
+                                self.desk = Some(crate::workstation::Desk::new(
+                                    self.render_state.clone(),
+                                    ctx,
+                                    exam.catalog.clone(),
+                                    exam.selection,
+                                    exam.displayed_index.unwrap_or(exam.index),
+                                ));
+                            }
+                        }
+                    }
                     let left_end = ui.min_rect().right();
 
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -640,7 +681,8 @@ impl Viewer {
                         ui.add_space(6.0);
                         theme::toolbar_divider(ui, p);
                         ui.add_space(6.0);
-                        let has_image = !matches!(self.content, Content::Empty);
+                        let has_image =
+                            self.desk.is_none() && !matches!(self.content, Content::Empty);
                         ui.add_enabled_ui(has_image, |ui| {
                             if theme::icon_button(
                                 ui,
@@ -903,10 +945,11 @@ impl Viewer {
             }
             Content::Empty => {}
         }
-        if let Some((selection, index)) = requested_frame {
-            if let Content::Exam(exam) = &self.content
-                && index != exam.index
-            {
+        if let Some((selection, index)) = requested_frame
+            && let Content::Exam(exam) = &self.content
+        {
+            self.cine.play = false;
+            if index != exam.index {
                 self.request_frame(selection, index, false);
             }
         }
@@ -1853,7 +1896,7 @@ impl eframe::App for Viewer {
         if let Some(path) = path {
             self.set_source(Some(path));
         }
-        if !ctx.wants_keyboard_input() && !egui::Popup::is_any_open(ctx) {
+        if self.desk.is_none() && !ctx.wants_keyboard_input() && !egui::Popup::is_any_open(ctx) {
             let (open, folder, fit, next, previous, zoom_in, zoom_out, info, grid) =
                 ctx.input(|i| {
                     let plain = !i.modifiers.command && !i.modifiers.alt;
@@ -1898,6 +1941,34 @@ impl eframe::App for Viewer {
             }
         }
         self.toolbar(ctx);
+        if let Some(desk) = &mut self.desk {
+            desk.show(ctx, self.language);
+            return;
+        }
+        if let Content::Exam(exam) = &self.content
+            && (exam.selection.stack(&exam.catalog).frames.len() > 1
+                || exam.selection.stack(&exam.catalog).phase.is_some())
+        {
+            let mut next = None;
+            egui::TopBottomPanel::bottom("dicom playback").show(ctx, |ui| {
+                next = self.cine.controls(
+                    ui,
+                    self.language,
+                    &exam.catalog,
+                    exam.selection,
+                    exam.displayed_index.unwrap_or(exam.index),
+                    !self.loading && self.error.is_none(),
+                );
+            });
+            if self.error.is_some() {
+                self.cine.play = false;
+            }
+            if let Some((sel, i)) = next {
+                let play = self.cine.play;
+                self.request_frame(sel, i, false);
+                self.cine.play = play;
+            }
+        }
         self.status(ctx);
         self.sidebar(ctx);
         self.canvas(ctx);

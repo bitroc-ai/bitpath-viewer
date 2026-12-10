@@ -12,6 +12,7 @@ mod raster;
 mod render;
 mod source;
 mod theme;
+mod workstation;
 mod wsi;
 
 use eframe::{egui, egui_wgpu, wgpu};

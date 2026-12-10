@@ -97,6 +97,7 @@ pub enum Event {
     Preview(Result<RgbaImage>),
     Tile(wsi::Tile, Result<RgbaImage>),
     Frame {
+        selection: Selection,
         index: usize,
         data: Arc<dicom::GrayFrame>,
     },
@@ -282,7 +283,14 @@ fn run(inbox: &Inbox, tx: &mpsc::SyncSender<(Ticket, Event)>, ctx: &egui::Contex
                     }
                     match frames.get(i, reference) {
                         Ok(data) => {
-                            send(Event::Frame { index: i, data }, true);
+                            send(
+                                Event::Frame {
+                                    selection,
+                                    index: i,
+                                    data,
+                                },
+                                true,
+                            );
                             shown = Some(i);
                             break;
                         }

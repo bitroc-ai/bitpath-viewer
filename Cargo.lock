@@ -462,6 +462,7 @@ dependencies = [
  "lcms2",
  "libloading",
  "png",
+ "pollster",
  "rfd",
  "tiff",
  "walkdir",

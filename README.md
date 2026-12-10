@@ -13,10 +13,22 @@ Open a file or a DICOM study folder from the **Open** menu, or drop it onto the 
 | Input | What to expect |
 | --- | --- |
 | Whole-slide image | Open the slide file. For MRXS, VMS, and VMU, keep the companion files in their original relative locations. Scroll to zoom and drag to pan. Click a region in the collapsible **Navigator** to center it, or drag the viewport rectangle to pan. The viewer loads visible tiles on demand. |
-| Grayscale DICOM | Open one file or a folder to scan it recursively. Select a series, phase, or echo in the Info panel. Scroll through slices, Shift-scroll to zoom, and right-drag to adjust window and level. The viewer displays the acquisition plane. |
+| Grayscale DICOM | Open one file or a folder to scan it recursively. Select a series, phase, or echo in the Info panel. Scroll through slices, Shift-scroll to zoom, and right-drag to adjust window and level. The acquisition plane opens by default. |
 | JPEG, PNG, or static WebP | Hover to inspect pixel coordinates and values. For PNG masks, select binary, class, or instance mode. Grayscale and indexed masks preserve the original sample IDs. In Aura RGB instance mode, the ID is `R * 256 + G` and the class is `B`. |
 
 Use **Fit** in the floating zoom bar, double-click the canvas, or press **F** to fit the image. Select **1:1** in the zoom bar to show the image at native pixel size. Raster files and individual DICOM frames are limited to 16,777,216 pixels. DICOM objects are limited to 384 MiB. See [format coverage and known issues](docs/compatibility.md) for tested formats.
+
+### CT and MR review
+
+Use **Cine** below the original images to step, play forward or backward, loop, and change speed. For identified temporal phases, enable playback at a fixed anatomical position.
+
+Open **MPR / Compare** in the toolbar. Click or drag in MPR to locate the same patient point in three planes. Rotate the planes or select a slab thickness for MIP, MinIP, or average projection. Scroll to move through a plane, Shift-scroll to zoom, middle-drag to pan, or right-drag to adjust the window.
+
+In **Compare**, select series from the same study in two panes, or add panes for up to four series. Position linking checks the frame of reference, orientation, and coverage. Zoom, pan, and window linking have separate controls. In **3D**, rotate or clip the surface or volume rendering, then click visible material to locate it in MPR. MR thresholds use the selected acquisition’s signal scale.
+
+Drag with **Length** or **Ellipse ROI** to measure distance, area, and mean intensity. For a temporal acquisition, a primary ROI can be sampled across phases using patient coordinates. The curve uses acquisition times when available and ordered, otherwise phase numbers. Patient motion can change which tissue lies inside the ROI. **Original images** returns to the primary selection at the nearest acquired slice.
+
+Reconstruction requires consistent patient geometry and regular slice spacing. Native-plane viewing remains available for irregular stacks. Volume decoding is on demand, with a 768 MiB per-volume budget and the GPU’s 3D texture size limit.
 
 ### WSI reference grid
 

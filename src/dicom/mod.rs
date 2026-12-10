@@ -162,28 +162,34 @@ fn open(path: &Path, header_only: bool) -> Result<DefaultDicomObject> {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Geometry {
-    row: [f64; 3],
-    col: [f64; 3],
-    position: [f64; 3],
+pub struct Geometry {
+    pub row: [f64; 3],
+    pub col: [f64; 3],
+    pub position: [f64; 3],
 }
 
 #[derive(Clone, Debug)]
 pub struct FrameRef {
     path: Arc<PathBuf>,
     pub frame: u32,
+    pub size: [u32; 2],
     pub syntax: Arc<str>,
     modality: Arc<str>,
     instance: Option<i32>,
     stack_position: Option<i32>,
     dimensions: Vec<i32>,
-    geometry: Option<Geometry>,
+    pub geometry: Option<Geometry>,
+    pub patient_spacing: Option<[f64; 2]>,
+    pub reference: Option<Arc<str>>,
+    pub acquisition_time: Option<f64>,
     pub spacing: Option<[f64; 2]>,
     pub orientation: Option<[String; 4]>,
 }
 
 #[derive(Debug)]
 pub struct Stack {
+    pub phase: Option<i32>,
+    pub contrasts: Vec<(Text, String)>,
     pub label: Text,
     pub frames: Vec<FrameRef>,
     pub sort: Text,
@@ -214,6 +220,7 @@ impl Stack {
 
 #[derive(Debug)]
 pub struct Series {
+    pub number: Option<i32>,
     pub label: Text,
     pub uid: String,
     pub modality: Arc<str>,
@@ -236,6 +243,7 @@ pub struct Catalog {
 }
 
 struct Header {
+    series_number: Option<i32>,
     study: String,
     study_name: Text,
     series: String,
@@ -303,6 +311,7 @@ pub fn catalog(path: &Path, cancelled: impl Fn() -> bool) -> Result<Catalog> {
                     .series
                     .entry(header.series)
                     .or_insert_with(|| SeriesBuilder {
+                        number: header.series_number,
                         label: header.series_name,
                         modality: header.modality,
                         groups: BTreeMap::new(),
@@ -379,6 +388,7 @@ struct StudyBuilder {
 }
 
 struct SeriesBuilder {
+    number: Option<i32>,
     label: Text,
     modality: Arc<str>,
     groups: Groups,
@@ -403,7 +413,11 @@ impl SeriesBuilder {
                             .join(" · ")
                     })
                 };
+                let (phase, contrasts): (Vec<_>, Vec<_>) =
+                    key.into_iter().partition(|(k, _)| k == &phase_label());
                 Stack {
+                    phase: phase.first().and_then(|(_, value)| value.parse().ok()),
+                    contrasts,
                     label,
                     frames,
                     sort,
@@ -411,6 +425,7 @@ impl SeriesBuilder {
             })
             .collect();
         Series {
+            number: self.number,
             label: self.label,
             uid,
             modality: self.modality,
@@ -422,9 +437,9 @@ impl SeriesBuilder {
 
 fn read_header(path: &Path) -> Result<Header> {
     let obj = open(path, true)?;
+    let size = [t::COLUMNS, t::ROWS].map(|tag| integer(&obj, tag).unwrap_or(0));
     ensure!(
-        integer(&obj, t::ROWS).is_some_and(|n| n > 0)
-            && integer(&obj, t::COLUMNS).is_some_and(|n| n > 0),
+        size.iter().all(|&n| n > 0),
         Text::pair(
             "DICOM 对象缺少二维图像尺寸",
             "DICOM object has no valid image dimensions"
@@ -469,6 +484,16 @@ fn read_header(path: &Path) -> Result<Header> {
         })
         .collect();
     let path = Arc::new(path.to_owned());
+    let reference = text(&obj, t::FRAME_OF_REFERENCE_UID)
+        .filter(|s| !s.is_empty())
+        .map(Arc::<str>::from);
+    let acquisition_time = text(&obj, t::ACQUISITION_TIME).and_then(|s| {
+        let h: u8 = s.get(0..2)?.parse().ok()?;
+        let m: u8 = s.get(2..4)?.parse().ok()?;
+        let seconds: f64 = s.get(4..)?.parse().ok()?;
+        (h < 24 && m < 60 && (0.0..61.0).contains(&seconds))
+            .then_some(f64::from(h) * 3600.0 + f64::from(m) * 60.0 + seconds)
+    });
     let mut groups: Groups = BTreeMap::new();
     for frame in 0..count as u32 {
         let per = per_frames.get(frame as usize);
@@ -482,7 +507,7 @@ fn read_header(path: &Path) -> Result<Header> {
             })
             .unwrap_or_default();
         let geometry = geometry(&obj, shared, per);
-        let spacing = functional(
+        let patient_spacing = functional(
             &obj,
             shared,
             per,
@@ -490,9 +515,11 @@ fn read_header(path: &Path) -> Result<Header> {
             t::PIXEL_SPACING,
         )
         .and_then(|obj| numbers::<2>(obj, t::PIXEL_SPACING))
-        .or_else(|| numbers::<2>(&obj, t::IMAGER_PIXEL_SPACING))
-        .or_else(|| numbers::<2>(&obj, t::PIXEL_ASPECT_RATIO))
         .filter(|v| v.iter().all(|n| *n > 0.0));
+        let spacing = patient_spacing
+            .or_else(|| numbers::<2>(&obj, t::IMAGER_PIXEL_SPACING))
+            .or_else(|| numbers::<2>(&obj, t::PIXEL_ASPECT_RATIO))
+            .filter(|v| v.iter().all(|n| *n > 0.0));
         let selectors = frame_selectors(&obj, shared, per, contents, &pointers, &dimensions);
         groups.entry(selectors).or_default().push(FrameRef {
             path: path.clone(),
@@ -503,11 +530,16 @@ fn read_header(path: &Path) -> Result<Header> {
             stack_position: contents.and_then(|c| integer(c, t::IN_STACK_POSITION_NUMBER)),
             dimensions,
             geometry,
+            size: size.map(|n| n as u32),
+            reference: reference.clone(),
+            acquisition_time,
+            patient_spacing,
             spacing,
             orientation: None,
         });
     }
     Ok(Header {
+        series_number: integer(&obj, t::SERIES_NUMBER),
         study,
         study_name,
         series,
@@ -516,6 +548,10 @@ fn read_header(path: &Path) -> Result<Header> {
         modality,
         groups,
     })
+}
+
+fn phase_label() -> Text {
+    Text::pair("时相", "Phase")
 }
 
 fn frame_selectors(
@@ -554,7 +590,7 @@ fn frame_selectors(
         .and_then(|o| numbers::<3>(o, t::DIFFUSION_GRADIENT_ORIENTATION))
         .map(|g| format!("{:.5}/{:.5}/{:.5}", g[0], g[1], g[2]));
     let mut result: Vec<_> = [
-        (Text::pair("时相", "Phase"), time),
+        (phase_label(), time),
         (Text::pair("回波", "Echo"), echo),
         (Text::literal("b"), diffusion),
         (Text::pair("扩散方向", "Diffusion direction"), gradient),
