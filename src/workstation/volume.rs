@@ -121,7 +121,7 @@ impl Grid {
             reference: first.reference.clone(),
         })
     }
-    // Only native-plane comparison uses this index space. It cannot authorize
+    // Native-plane preview and comparison use this index space. It cannot authorize
     // a patient-space link, orientation label, or volumetric reconstruction.
     fn native_stack(s: &Stack, w: usize, h: usize) -> Self {
         let first = &s.frames[0];

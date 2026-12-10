@@ -21,7 +21,6 @@ impl ViewPlane {
 
 impl Desk {
     pub(super) fn view(&mut self, ui: &mut egui::Ui, rect: Rect, i: usize, l: Language) {
-        let is3 = self.mode == Mode::ThreeD;
         let compare = self.mode == Mode::Compare;
         let side = if compare { i } else { 0 };
         let reference_span = if compare && self.links[1] {
@@ -70,10 +69,13 @@ impl Desk {
         };
         let vol = &loaded.vol;
         let grid = &vol.grid;
+        let preview = !compare && !grid.spatial;
+        let native = compare || preview;
+        let is3 = self.mode == Mode::ThreeD && !preview;
         let (mut u, mut v) = if is3 {
             let u = X.rotate(Z, self.yaw);
             (u, (Z * (-1.)).rotate(Z, self.yaw).rotate(u, self.pitch))
-        } else if compare {
+        } else if native {
             (grid.steps[0].unit(), grid.steps[1].unit())
         } else {
             match i {
@@ -82,7 +84,7 @@ impl Desk {
                 _ => (Y, Z * (-1.)),
             }
         };
-        if !is3 && !compare {
+        if !is3 && !native {
             let rot = |p: Point| {
                 p.rotate(X, self.tilt.to_radians())
                     .rotate(Z, self.angle.to_radians())
@@ -110,7 +112,7 @@ impl Desk {
             scale: sc,
             rect,
         };
-        let step = if compare {
+        let step = if native {
             grid.steps[2].dot(n).abs()
         } else {
             grid.pitch(n)
@@ -134,7 +136,7 @@ impl Desk {
                 } else {
                     let next = pane.point + n * (step * dy.signum());
                     if grid.contains(next) {
-                        pane.point = if compare {
+                        pane.point = if native {
                             grid.snap(next).unwrap_or(next)
                         } else {
                             next
@@ -180,7 +182,7 @@ impl Desk {
             );
             jump = hit.is_some();
         }
-        if !is3 {
+        if !is3 && !preview {
             if self.tool == Tool::Locate
                 && (response.clicked() || response.dragged_by(egui::PointerButton::Primary))
             {
@@ -227,7 +229,7 @@ impl Desk {
         }
         let mode = if is3 {
             if self.surface { 4 } else { 5 }
-        } else if compare {
+        } else if native {
             0
         } else {
             self.slab
@@ -265,7 +267,7 @@ impl Desk {
         );
         let label = if is3 {
             l.text("三维", "3D").to_owned()
-        } else if compare {
+        } else if native {
             self.study.studies[pane.sel.study].series[pane.sel.series]
                 .label
                 .get(l)
@@ -307,7 +309,7 @@ impl Desk {
             }
             let c = plane.pixel(pane.point);
             let thin = Stroke::new(1.0_f32, ink.gamma_multiply(0.7));
-            if !pane.outside {
+            if !pane.outside && !preview {
                 for (a, b) in [
                     (pos2(rect.left(), c.y), c - vec2(4., 0.)),
                     (c + vec2(4., 0.), pos2(rect.right(), c.y)),
@@ -317,7 +319,9 @@ impl Desk {
                     painter.line_segment([a, b], thin);
                 }
             }
-            let mut info = if !grid.calibrated && self.tool != Tool::Locate {
+            let mut info = if preview {
+                String::new()
+            } else if !grid.calibrated && self.tool != Tool::Locate {
                 l.text("缺少测量标定", "Missing measurement calibration")
                     .to_owned()
             } else if pane.outside {
@@ -333,14 +337,14 @@ impl Desk {
                     })
                     .unwrap_or_default()
             };
-            if compare {
+            if native {
                 let slice = grid.voxel(pane.point).0[2].round() as usize + 1;
                 info = format!("{slice}/{}   {info}", grid.dims[2]);
-                if pane.unlinked {
+                if compare && pane.unlinked {
                     info.push_str(l.text(" · 独立浏览", " · Unlinked"));
                 }
             }
-            if let Some(mark) = pane.mark {
+            if !preview && let Some(mark) = pane.mark {
                 let on_plane = |p: Point| (p - center).dot(plane.n).abs() < step * 0.5;
                 let line = Stroke::new(1.5_f32, Color32::YELLOW);
                 match mark {

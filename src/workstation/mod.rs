@@ -373,6 +373,15 @@ impl Desk {
                 });
             }
         });
+        if self.mode != Mode::Compare
+            && !self
+                .primary
+                .loaded
+                .as_ref()
+                .is_some_and(|v| v.vol.grid.spatial)
+        {
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             ui.menu_button(l.text("显示窗", "Window"), |ui| {
                 if self.mode == Mode::Compare {
@@ -640,6 +649,45 @@ impl Desk {
     }
     fn panel(&mut self, ui: &mut egui::Ui, l: Language) {
         self.controls(ui, l);
+        if self.mode != Mode::Compare {
+            let Some(v) = &self.primary.loaded else {
+                ui.centered_and_justified(|ui| {
+                    if let Some(e) = &self.primary.error {
+                        ui.label(l.diagnostic(e));
+                    } else {
+                        ui.label(l.text("正在读取体数据…", "Loading volume…"));
+                    }
+                });
+                return;
+            };
+            if !v.vol.grid.spatial {
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(l.text("原始切面", "Native slices"));
+                    ui.label(l.text(
+                        "当前序列的空间信息不满足重建要求。",
+                        "This series lacks the regular slice geometry needed for reconstruction.",
+                    ));
+                    if let Some(sel) = self.alternative_stack() {
+                        let series = &self.study.studies[sel.study].series[sel.series];
+                        let name = series.label.get(l);
+                        let total = sel.stack(&self.study).frames.len();
+                        let label = match l {
+                            Language::Chinese => format!("切换至 {name}（{total} 层）"),
+                            Language::English => format!("Switch to {name} ({total} slices)"),
+                        };
+                        if ui.button(label).clicked() {
+                            self.select(ui.ctx(), 0, sel);
+                        }
+                    }
+                });
+                let rect = ui.available_rect_before_wrap();
+                if rect.width() >= 16. && rect.height() >= 16. {
+                    self.view(ui, rect, 0, l);
+                }
+                return;
+            }
+        }
         match self.mode {
             Mode::ThreeD => {
                 ui.small(l.text(
@@ -674,41 +722,6 @@ impl Desk {
         let area = ui.available_rect_before_wrap();
         if area.width() < 16. || area.height() < 16. {
             return;
-        }
-        if self.mode != Mode::Compare {
-            if let Some(v) = &self.primary.loaded
-                && !v.vol.grid.spatial
-            {
-                ui.label(l.text("本序列可按原始切面浏览。重建需要有患者坐标、间距规则的连续切层。","This stack supports native-plane viewing. Reconstruction requires regular contiguous slices with patient geometry."));
-                if let Some(sel) = self.alternative_stack() {
-                    let label = self.study.studies[sel.study].series[sel.series]
-                        .label
-                        .get(l);
-                    if ui
-                        .button(format!(
-                            "{} {label} ({} {})",
-                            l.text("打开", "Open"),
-                            sel.stack(&self.study).frames.len(),
-                            l.text("层", "slices")
-                        ))
-                        .clicked()
-                    {
-                        self.select(ui.ctx(), 0, sel);
-                    }
-                }
-                return;
-            }
-            if self.primary.loaded.is_none() {
-                if let Some(e) = &self.primary.error {
-                    ui.label(l.diagnostic(e));
-                } else {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(l.text("正在读取体数据…", "Loading volume…"));
-                    });
-                }
-                return;
-            }
         }
         let count = match self.mode {
             Mode::Mpr => 3,
