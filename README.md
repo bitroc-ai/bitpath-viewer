@@ -20,13 +20,13 @@ Use **Fit** in the floating zoom bar, double-click the canvas, or press **F** to
 
 ### CT and MR review
 
-Use **Cine** below the original images to step, play forward or backward, loop, and change speed. For identified temporal phases, enable playback at a fixed anatomical position.
+Use the playback controls in the status bar to step, play forward or backward, loop, and change speed. For identified temporal phases in **Original** view, enable playback at a fixed anatomical position.
 
-Open **MPR / Compare** in the toolbar. Click or drag in MPR to locate the same patient point in three planes. Rotate the planes or select a slab thickness for MIP, MinIP, or average projection. Scroll to move through a plane, Shift-scroll to zoom, middle-drag to pan, or right-drag to adjust the window.
+Switch between **Original**, **MPR**, **Compare**, and **3D** in the toolbar (or press **1**–**4**, **Esc** for Original). Click or drag in MPR to locate the same patient point in three planes. Adjust oblique angles in the Info panel or select a slab thickness for MIP, MinIP, or average projection. Scroll to move through a plane, Shift-scroll to zoom, middle-drag to pan, or right-drag to adjust the window.
 
-In **Compare**, select series from the same study in two panes, or add panes for up to four series. Position linking checks the frame of reference, orientation, and coverage. Zoom, pan, and window linking have separate controls. In **3D**, rotate or clip the surface or volume rendering, then click visible material to locate it in MPR. MR thresholds use the selected acquisition’s signal scale.
+In **Compare**, switch between two, three, or four panes and pick each pane’s series from its corner badge or the Info panel. Position linking checks the frame of reference, orientation, and coverage. Zoom, pan, and window linking have separate controls. In **3D**, rotate or clip the surface or volume rendering, adjust threshold, opacity, and clip depth in the Info panel, then click visible material to locate it in MPR. MR thresholds use the selected acquisition’s signal scale.
 
-Drag with **Length** or **Ellipse ROI** to measure distance, area, and mean intensity. For a temporal acquisition, a primary ROI can be sampled across phases using patient coordinates. The curve uses acquisition times when available and ordered, otherwise phase numbers. Patient motion can change which tissue lies inside the ROI. **Original images** returns to the primary selection at the nearest acquired slice.
+Drag with **Length** (**D**) or **Ellipse ROI** (**E**) to measure distance, area, and mean intensity. For a temporal acquisition, a primary ROI can be sampled across phases using patient coordinates. The curve uses acquisition times when available and ordered, otherwise phase numbers. Patient motion can change which tissue lies inside the ROI. Switching back to **Original** opens the primary selection at the nearest acquired slice.
 
 Reconstruction requires consistent patient geometry and regular slice spacing. Native-plane viewing remains available for irregular stacks. Volume decoding is on demand, with a 768 MiB per-volume budget and the GPU’s 3D texture size limit.
 

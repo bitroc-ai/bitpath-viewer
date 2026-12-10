@@ -52,6 +52,8 @@ enum Content {
 
 pub struct Viewer {
     desk: Option<crate::workstation::Desk>,
+    desk_open: bool,
+    desk_scroll: f32,
     render_state: eframe::egui_wgpu::RenderState,
     cine: crate::workstation::cine::Cine,
     worker: Worker,
@@ -207,6 +209,8 @@ impl Viewer {
         theme::apply_theme(ctx, theme);
         let mut app = Self {
             desk: None,
+            desk_open: false,
+            desk_scroll: 0.0,
             render_state: cc.wgpu_render_state.clone().expect("wgpu required"),
             cine: Default::default(),
             worker: Worker::new(ctx.clone()),
@@ -243,6 +247,8 @@ impl Viewer {
 
     fn set_source(&mut self, path: Option<PathBuf>) {
         self.desk = None;
+        self.desk_open = false;
+        self.desk_scroll = 0.0;
         self.cine = Default::default();
         self.ticket = self.worker.set_source(path.clone());
         self.content = Content::Empty;
@@ -597,6 +603,65 @@ impl Viewer {
             .map(|e| e.to_string_lossy().to_ascii_uppercase())
     }
 
+    fn set_exam_mode(&mut self, ctx: &Context, target: Option<crate::workstation::Mode>) {
+        use crate::workstation::{Desk, Mode};
+        let Some(mode) = target else {
+            if !self.desk_open {
+                return;
+            }
+            self.desk_open = false;
+            self.cine.play = false;
+            let sync = match (&self.content, self.desk.as_mut()) {
+                (Content::Exam(exam), Some(desk)) => desk.original().map(|(sel, index)| {
+                    (
+                        sel,
+                        index,
+                        sel != exam.selection,
+                        exam.displayed_index != Some(index) || sel != exam.selection,
+                    )
+                }),
+                _ => None,
+            };
+            if let Some((sel, index, reset, changed)) = sync
+                && changed
+            {
+                self.request_frame(sel, index, reset);
+            }
+            return;
+        };
+        let Content::Exam(exam) = &self.content else {
+            return;
+        };
+        if mode == Mode::Compare && !Desk::can_compare(&exam.catalog, exam.selection) {
+            return;
+        }
+        if matches!(mode, Mode::Mpr | Mode::ThreeD)
+            && !Desk::can_reconstruct(&exam.catalog, exam.selection)
+        {
+            return;
+        }
+        self.cine.play = false;
+        let index = exam.displayed_index.unwrap_or(exam.index);
+        if let Some(desk) = self.desk.as_mut().filter(|d| d.same_study(&exam.catalog)) {
+            if self.desk_open {
+                desk.set_mode(mode);
+            } else {
+                desk.retarget(ctx, exam.selection, index, mode);
+            }
+        } else {
+            let mut desk = Desk::new(
+                self.render_state.clone(),
+                ctx,
+                exam.catalog.clone(),
+                exam.selection,
+                index,
+            );
+            desk.set_mode(mode);
+            self.desk = Some(desk);
+        }
+        self.desk_open = true;
+    }
+
     fn toolbar(&mut self, ctx: &Context) {
         let lang = self.language;
         let p = self.theme.palette();
@@ -647,28 +712,48 @@ impl Viewer {
                     egui::Popup::menu(&open).show(|ui| {
                         action = self.open_menu(ui, p);
                     });
+                    let mut mode_choice = None;
                     if let Content::Exam(exam) = &self.content {
-                        let label = if self.desk.is_some() {
-                            lang.text("返回原片", "Original images")
-                        } else {
-                            lang.text("重建与对照", "MPR / Compare")
+                        use crate::workstation::{Desk, Mode};
+                        ui.add_space(2.0);
+                        theme::toolbar_divider(ui, p);
+                        ui.add_space(2.0);
+                        let can_recon = Desk::can_reconstruct(&exam.catalog, exam.selection);
+                        let reason = (!can_recon).then(|| {
+                            lang.text(
+                                "当前检查无可三维重建的序列",
+                                "No reconstructable series in this study",
+                            )
+                        });
+                        let selected = match self.desk.as_ref().filter(|_| self.desk_open) {
+                            None => 0,
+                            Some(d) => match d.mode() {
+                                Mode::Mpr => 1,
+                                Mode::Compare => 2,
+                                Mode::ThreeD => 3,
+                            },
                         };
-                        if ui.small_button(label).clicked() {
-                            self.cine.play = false;
-                            if let Some(desk) = self.desk.take() {
-                                if let Some((sel, index)) = desk.original() {
-                                    let reset = sel != exam.selection;
-                                    self.request_frame(sel, index, reset);
-                                }
-                            } else {
-                                self.desk = Some(crate::workstation::Desk::new(
-                                    self.render_state.clone(),
-                                    ctx,
-                                    exam.catalog.clone(),
-                                    exam.selection,
-                                    exam.displayed_index.unwrap_or(exam.index),
-                                ));
-                            }
+                        let items = [
+                            (lang.text("原片", "Original"), None),
+                            (lang.text("三平面", "MPR"), reason),
+                            (
+                                lang.text("对照", "Compare"),
+                                (!Desk::can_compare(&exam.catalog, exam.selection)).then(|| {
+                                    lang.text(
+                                        "当前检查只有一幅影像，无法对照",
+                                        "Comparison requires at least two images in this study",
+                                    )
+                                }),
+                            ),
+                            (lang.text("三维", "3D"), reason),
+                        ];
+                        if let Some(idx) = theme::segmented(ui, p, &items, selected) {
+                            mode_choice = Some(match idx {
+                                1 => Some(Mode::Mpr),
+                                2 => Some(Mode::Compare),
+                                3 => Some(Mode::ThreeD),
+                                _ => None,
+                            });
                         }
                     }
                     let left_end = ui.min_rect().right();
@@ -681,8 +766,7 @@ impl Viewer {
                         ui.add_space(6.0);
                         theme::toolbar_divider(ui, p);
                         ui.add_space(6.0);
-                        let has_image =
-                            self.desk.is_none() && !matches!(self.content, Content::Empty);
+                        let has_image = !matches!(self.content, Content::Empty);
                         ui.add_enabled_ui(has_image, |ui| {
                             if theme::icon_button(
                                 ui,
@@ -701,6 +785,9 @@ impl Viewer {
                             self.title(ui, p, path, bar, left_end + 16.0, right_start - 16.0);
                         }
                     });
+                    if let Some(target) = mode_choice {
+                        self.set_exam_mode(ctx, target);
+                    }
                 });
             });
         if theme_changed {
@@ -775,6 +862,11 @@ impl Viewer {
     }
 
     fn show_loading_indicator(&self) -> bool {
+        if self.desk_open
+            && let Some(desk) = &self.desk
+        {
+            return desk.busy() && !self.cine.play;
+        }
         self.loading
             && !(self.cine.play
                 && matches!(&self.content, Content::Exam(exam) if exam.displayed_index.is_some()))
@@ -784,27 +876,90 @@ impl Viewer {
         let lang = self.language;
         let font = FontId::proportional(12.0);
         let mut first = true;
-        let mut item = |ui: &mut egui::Ui, text: String, color: Color32, font: &FontId| {
-            if !first {
+        let divider = |ui: &mut egui::Ui, first: &mut bool| {
+            if !*first {
                 let (r, _) = ui.allocate_exact_size(vec2(1.0, 12.0), Sense::hover());
                 ui.painter().rect_filled(r, 0.0, p.border_subtle);
             }
-            first = false;
-            ui.label(RichText::new(text).font(font.clone()).color(color));
+            *first = false;
         };
+        let item =
+            |ui: &mut egui::Ui, first: &mut bool, text: String, color: Color32, font: &FontId| {
+                divider(ui, first);
+                ui.label(RichText::new(text).font(font.clone()).color(color));
+            };
         if self.show_loading_indicator() {
             ui.add(egui::Spinner::new().size(12.0).color(p.accent));
             item(
                 ui,
-                lang.text("正在读取影像…", "Loading image…").into(),
+                &mut first,
+                if self.desk_open {
+                    lang.text("正在读取体数据…", "Loading volume…").into()
+                } else {
+                    lang.text("正在读取影像…", "Loading image…").into()
+                },
                 p.text_secondary,
                 &font,
             );
         }
+        if self.desk_open
+            && let Some(desk) = &mut self.desk
+        {
+            if let Some((shown, total)) = desk.position()
+                && total > 1
+            {
+                divider(ui, &mut first);
+                let delta = self.cine.bar(ui, p, lang, total, false, !desk.busy());
+                if delta != 0 && !desk.step(delta, self.cine.repeat() && self.cine.play) {
+                    self.cine.play = false;
+                }
+                let spatial = desk.is_spatial();
+                item(
+                    ui,
+                    &mut first,
+                    slice_position_text(lang, shown, total, spatial),
+                    p.text_secondary,
+                    &FontId::monospace(12.0),
+                );
+                let (response, next) = theme::rail(ui, p, 100.0, shown as f32 / (total - 1) as f32);
+                if let Some(t) = next {
+                    self.cine.play = false;
+                    desk.seek((t * (total - 1) as f32).round() as usize);
+                }
+                if response.hovered() {
+                    let steps = slider_wheel_steps(ui, &mut self.desk_scroll);
+                    if steps != 0 {
+                        self.cine.play = false;
+                        desk.step(steps, false);
+                    }
+                }
+                divider(ui, &mut first);
+                if wheel_mode_combo(ui, p, lang, &font, spatial, &mut self.wheel_zoom) {
+                    self.desk_scroll = 0.0;
+                    save_wheel_zoom(self.wheel_zoom);
+                }
+            }
+            if let Some(sample) = desk.sample_text(lang) {
+                item(
+                    ui,
+                    &mut first,
+                    sample,
+                    p.text_secondary,
+                    &FontId::monospace(12.0),
+                );
+            }
+            let hint = desk.hint(lang, self.wheel_zoom);
+            divider(ui, &mut first);
+            ui.add(egui::Label::new(RichText::new(hint).font(font).color(p.text_muted)).truncate())
+                .on_hover_text(hint);
+            return;
+        }
         let mut requested_frame = None;
+        let mut cine_frame = None;
         match &mut self.content {
             Content::Empty if !self.loading => item(
                 ui,
+                &mut first,
                 lang.text("本地 · 只读", "Local files · Read-only").into(),
                 p.text_muted,
                 &font,
@@ -824,7 +979,7 @@ impl Viewer {
                         }
                         None => format!("X {x:.0}  Y {y:.0} px"),
                     };
-                    item(ui, text, p.text_secondary, &font);
+                    item(ui, &mut first, text, p.text_secondary, &font);
                 }
                 if let Some(level) = slide.canvas.displayed_level
                     && slide.associated_name.is_none()
@@ -832,6 +987,7 @@ impl Viewer {
                     let l = slide.info.levels[level];
                     item(
                         ui,
+                        &mut first,
                         format!(
                             "{} L{level} / {}  ·  {} × {}",
                             lang.text("层级", "Level"),
@@ -852,6 +1008,7 @@ impl Viewer {
                 {
                     item(
                         ui,
+                        &mut first,
                         format!("X {x:.0}  Y {y:.0} px"),
                         p.text_secondary,
                         &font,
@@ -861,56 +1018,39 @@ impl Viewer {
             Content::Exam(exam) => {
                 let stack = exam.selection.stack(&exam.catalog);
                 let total = stack.frames.len();
-                if total > 1 {
-                    let shown = exam.displayed_index.unwrap_or(exam.index);
-                    let spatial = stack.is_spatial();
-                    let digits = total.ilog10() as usize + 1;
-                    let position = match lang {
-                        Language::Chinese => format!(
-                            "第 {:>digits$} / {total} {}",
-                            shown + 1,
-                            if spatial { "层" } else { "帧" }
-                        ),
-                        Language::English => format!(
-                            "{} {:>digits$} / {total}",
-                            if spatial { "Slice" } else { "Frame" },
-                            shown + 1
-                        ),
-                    };
-                    item(ui, position, p.text_secondary, &FontId::monospace(12.0));
-                    let (track, response) =
-                        ui.allocate_exact_size(vec2(100.0, 20.0), Sense::click_and_drag());
-                    let rail = track.shrink2(vec2(5.0, 0.0));
-                    ui.painter().line_segment(
-                        [rail.left_center(), rail.right_center()],
-                        Stroke::new(2.0_f32, p.border_subtle),
+                let shown = exam.displayed_index.unwrap_or(exam.index);
+                if total > 1 || stack.phase.is_some() {
+                    divider(ui, &mut first);
+                    cine_frame = self.cine.controls(
+                        ui,
+                        p,
+                        lang,
+                        &exam.catalog,
+                        exam.selection,
+                        shown,
+                        !self.loading && self.error.is_none(),
                     );
-                    let x = egui::lerp(rail.x_range(), shown as f32 / (total - 1) as f32);
-                    ui.painter()
-                        .circle_filled(pos2(x, rail.center().y), 4.0, p.text_secondary);
-                    if (response.clicked() || response.dragged())
-                        && let Some(pos) = response.interact_pointer_pos()
-                    {
-                        let index = (((pos.x - rail.left()) / rail.width()).clamp(0.0, 1.0)
-                            * (total - 1) as f32)
-                            .round() as usize;
+                    if self.error.is_some() {
+                        self.cine.play = false;
+                    }
+                }
+                if total > 1 {
+                    let spatial = stack.is_spatial();
+                    item(
+                        ui,
+                        &mut first,
+                        slice_position_text(lang, shown, total, spatial),
+                        p.text_secondary,
+                        &FontId::monospace(12.0),
+                    );
+                    let (response, next) =
+                        theme::rail(ui, p, 100.0, shown as f32 / (total - 1) as f32);
+                    if let Some(t) = next {
+                        let index = (t * (total - 1) as f32).round() as usize;
                         requested_frame = Some((exam.selection, index));
                     }
                     if response.hovered() {
-                        let mut steps = 0;
-                        ui.input(|input| {
-                            for event in &input.events {
-                                if let egui::Event::MouseWheel { unit, delta, .. } = event {
-                                    if *unit != egui::MouseWheelUnit::Point || delta.y.abs() >= 8.0
-                                    {
-                                        exam.scroll = 0.0;
-                                        steps -= delta.y.signum() as i32;
-                                    } else {
-                                        steps += wheel_steps(&mut exam.scroll, delta.y);
-                                    }
-                                }
-                            }
-                        });
+                        let steps = slider_wheel_steps(ui, &mut exam.scroll);
                         if steps != 0 {
                             requested_frame = Some((
                                 exam.selection,
@@ -920,45 +1060,19 @@ impl Viewer {
                             ));
                         }
                     }
-                    ui.separator();
-                    let slice_label = if spatial {
-                        lang.text("切层", "Slice")
-                    } else {
-                        lang.text("切帧", "Frame")
-                    };
-                    let current = if self.wheel_zoom {
-                        lang.text("缩放", "Zoom")
-                    } else {
-                        slice_label
-                    };
-                    let old_mode = self.wheel_zoom;
-                    egui::ComboBox::from_id_salt("status wheel mode")
-                        .selected_text(
-                            RichText::new(format!("{}{}", lang.text("滚轮：", "Wheel: "), current))
-                                .font(font.clone())
-                                .color(p.text_secondary),
-                        )
-                        .width(105.0)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.wheel_zoom, false, slice_label);
-                            ui.selectable_value(
-                                &mut self.wheel_zoom,
-                                true,
-                                lang.text("缩放", "Zoom"),
-                            );
-                        })
-                        .response
-                        .on_hover_text(lang.text(
-                            "Shift 临时切换滚轮动作",
-                            "Hold Shift to switch the wheel action",
-                        ));
-                    if old_mode != self.wheel_zoom {
+                    divider(ui, &mut first);
+                    if wheel_mode_combo(ui, p, lang, &font, spatial, &mut self.wheel_zoom) {
                         exam.scroll = 0.0;
                         save_wheel_zoom(self.wheel_zoom);
                     }
                 }
             }
             Content::Empty => {}
+        }
+        if let Some((sel, i)) = cine_frame {
+            let play = self.cine.play;
+            self.request_frame(sel, i, false);
+            self.cine.play = play;
         }
         if let Some((selection, index)) = requested_frame
             && let Content::Exam(exam) = &self.content
@@ -969,14 +1083,11 @@ impl Viewer {
             }
         }
         if let Some(size) = self.file_size {
-            item(ui, human_size(size), p.text_muted, &font);
+            item(ui, &mut first, human_size(size), p.text_muted, &font);
         }
         if let Some(error) = &self.error {
             let error = lang.diagnostic(error);
-            if !first {
-                let (r, _) = ui.allocate_exact_size(vec2(1.0, 12.0), Sense::hover());
-                ui.painter().rect_filled(r, 0.0, p.border_subtle);
-            }
+            divider(ui, &mut first);
             ui.add(
                 egui::Label::new(RichText::new(&error).font(font).color(p.error_text)).truncate(),
             )
@@ -997,345 +1108,367 @@ impl Viewer {
             .show_animated(ctx, shown, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false; 2])
-                    .show(ui, |ui| match &mut self.content {
-                        Content::Raster(view) => view.sidebar(ui, &mut self.camera, lang, p),
-                        Content::Slide(slide) => {
-                            let base = slide.info.levels[0];
-                            ui.add_space(8.0);
-                            ui.label(
-                                RichText::new(lang.text("全片切片", "Whole Slide Image"))
-                                    .size(15.0)
-                                    .strong()
-                                    .color(p.text_primary),
-                            );
-                            ui.add_space(2.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                                for part in slide
-                                    .info
-                                    .format
-                                    .split(['·', '•', '/'])
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                {
-                                    theme::badge(ui, p, part);
-                                }
-                            });
-                            theme::section_title(ui, p, lang.text("属性", "Properties"));
-                            theme::kv_row(
-                                ui,
-                                p,
-                                lang.text("图像尺寸", "Dimensions"),
-                                RichText::new(format!("{} × {} px", base.width, base.height))
-                                    .font(FontId::proportional(12.5))
-                                    .color(p.text_primary),
-                            );
-                            theme::kv_row(
-                                ui,
-                                p,
-                                lang.text("金字塔层级", "Pyramid levels"),
-                                RichText::new(slide.info.levels.len().to_string())
-                                    .font(FontId::proportional(12.5))
-                                    .color(p.text_primary),
-                            );
-                            if let Some([x, y]) = slide.info.mpp {
-                                theme::kv_row(
-                                    ui,
-                                    p,
-                                    lang.text("像素间距", "Pixel spacing"),
-                                    RichText::new(if (x - y).abs() < 1e-6 {
-                                        format!("{x:.4} μm")
-                                    } else {
-                                        format!("{x:.4} × {y:.4} μm")
-                                    })
-                                    .font(FontId::proportional(12.5))
-                                    .color(p.text_primary),
-                                );
-                            }
-                            if slide.info.has_icc {
-                                theme::kv_row(
-                                    ui,
-                                    p,
-                                    lang.text("色彩空间", "Color space"),
-                                    RichText::new("ICC → sRGB")
-                                        .font(FontId::proportional(12.5))
-                                        .color(p.text_secondary),
-                                );
-                            }
-                            if !slide.info.associated.is_empty() {
-                                theme::section_title(ui, p, lang.text("图像", "Images"));
-                                let mut entries = vec![(
-                                    None,
-                                    lang.text("全片", "Whole slide").to_owned(),
-                                    slide
-                                        .canvas
-                                        .preview
-                                        .as_ref()
-                                        .map(|t| (t.id(), t.size_vec2())),
-                                )];
-                                for name in &slide.info.associated {
-                                    let label = match name.as_str() {
-                                        "label" => lang.text("标签", "Label"),
-                                        "macro" => lang.text("宏观图", "Overview"),
-                                        "preview" | "thumbnail" => lang.text("缩略图", "Thumbnail"),
-                                        _ => name,
-                                    };
-                                    entries.push((
-                                        Some(name.clone()),
-                                        label.to_owned(),
-                                        slide.thumbnails.get(name).map(|t| (t.id(), t.size_vec2())),
-                                    ));
-                                }
-                                let gap = 8.0;
-                                let w = ((ui.available_width() - gap) * 0.5).floor();
-                                let photo_h = (w * 0.7).round();
-                                for pair in entries.chunks(2) {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = gap;
-                                        for (name, label, texture) in pair {
-                                            let selected = slide.associated_name == *name;
-                                            if image_card(
-                                                ui, p, w, photo_h, label, *texture, selected,
-                                            )
-                                            .clicked()
-                                                && !selected
-                                            {
-                                                image = Some(name.clone());
-                                            }
-                                        }
-                                    });
-                                }
-                            }
+                    .show(ui, |ui| {
+                        if self.desk_open
+                            && let Some(desk) = &mut self.desk
+                        {
+                            desk.sidebar(ui, p, lang);
+                            return;
                         }
-                        Content::Exam(exam) => {
-                            theme::section_title(ui, p, lang.text("DICOM 检查", "DICOM Study"));
-                            let active = exam.selection;
-                            for (si, study) in exam.catalog.studies.iter().enumerate() {
-                                egui::CollapsingHeader::new(
-                                    RichText::new(study.label.get(lang))
-                                        .font(FontId::proportional(12.5))
-                                        .color(p.text_secondary),
-                                )
-                                .id_salt(&study.uid)
-                                .default_open(si == active.study)
-                                .show(ui, |ui| {
-                                    ui.spacing_mut().item_spacing.y = 3.0;
-                                    for (se, series) in study.series.iter().enumerate() {
-                                        let label = format!(
-                                            "{} · {}",
-                                            series.modality,
-                                            series.label.get(lang)
-                                        );
-                                        let choice = Selection {
-                                            study: si,
-                                            series: se,
-                                            stack: 0,
-                                        };
-                                        let same_series = active.study == si && active.series == se;
-                                        if theme::selectable_row(ui, p, same_series, &label)
-                                            .on_hover_text(&series.uid)
-                                            .clicked()
-                                            && !same_series
-                                        {
-                                            selected = Some(choice);
-                                        }
-                                        if same_series && series.stacks.len() > 1 {
-                                            ui.indent(&series.uid, |ui| {
-                                                ui.spacing_mut().item_spacing.y = 3.0;
-                                                for (st, stack) in series.stacks.iter().enumerate()
-                                                {
-                                                    let stack_label = format!(
-                                                        "{} ({})",
-                                                        stack.label.get(lang),
-                                                        stack.frames.len()
-                                                    );
-                                                    if theme::selectable_row(
-                                                        ui,
-                                                        p,
-                                                        active.stack == st,
-                                                        &stack_label,
-                                                    )
-                                                    .clicked()
-                                                        && active.stack != st
-                                                    {
-                                                        selected = Some(Selection {
-                                                            stack: st,
-                                                            ..choice
-                                                        });
-                                                    }
-                                                }
-                                            });
-                                        }
-                                    }
-                                });
-                            }
-                            let series = &exam.catalog.studies[active.study].series[active.series];
-                            let stack = active.stack(&exam.catalog);
-                            theme::section_divider(ui, p);
-                            theme::kv_wrapped(
-                                ui,
-                                p,
-                                lang.text("层序", "Slice order"),
-                                stack.sort.get(lang),
-                            );
-                            ui.add_space(2.0);
-                            egui::CollapsingHeader::new(
-                                RichText::new(lang.text("传输语法 UID", "Transfer Syntax UID"))
-                                    .font(FontId::proportional(12.5))
-                                    .color(p.text_secondary),
-                            )
-                            .show(ui, |ui| {
-                                for syntax in &series.syntaxes {
-                                    ui.label(
-                                        RichText::new(syntax.as_ref())
-                                            .font(FontId::monospace(11.5))
-                                            .color(p.text_secondary),
-                                    );
-                                }
-                            });
-                            if exam.catalog.skipped > 0 {
-                                egui::CollapsingHeader::new(
-                                    RichText::new(match lang {
-                                        Language::Chinese => {
-                                            format!("跳过 {} 个目录项", exam.catalog.skipped)
-                                        }
-                                        Language::English => {
-                                            format!("Skipped items ({})", exam.catalog.skipped)
-                                        }
-                                    })
-                                    .font(FontId::proportional(12.5))
-                                    .color(p.text_secondary),
-                                )
-                                .show(ui, |ui| {
-                                    for warning in &exam.catalog.warnings {
-                                        ui.label(
-                                            RichText::new(warning.get(lang))
-                                                .font(FontId::proportional(12.0))
-                                                .color(p.text_muted),
-                                        );
-                                    }
-                                });
-                            }
-                            if let (Some(frame), Some(window)) = (&exam.frame, &mut exam.window) {
-                                theme::section_divider(ui, p);
-                                theme::section_title(ui, p, lang.text("灰阶显示", "Windowing"));
-                                let window_label = frame
-                                    .windows
-                                    .iter()
-                                    .find(|(_, w)| w == window)
-                                    .map_or(lang.text("自定义", "Custom"), |(name, _)| {
-                                        name.get(lang)
-                                    });
-                                egui::ComboBox::from_id_salt("dicom window")
-                                    .width(ui.available_width())
-                                    .selected_text(window_label)
-                                    .show_ui(ui, |ui| {
-                                        for (label, preset) in &frame.windows {
-                                            if theme::selectable_row(
-                                                ui,
-                                                p,
-                                                *window == *preset,
-                                                label.get(lang),
-                                            )
-                                            .clicked()
-                                            {
-                                                *window = *preset;
-                                            }
-                                        }
-                                        theme::section_divider(ui, p);
-                                        if theme::selectable_row(
-                                            ui,
-                                            p,
-                                            false,
-                                            lang.text("重置显示", "Reset to default"),
-                                        )
-                                        .clicked()
-                                        {
-                                            *window = frame.default_window;
-                                            exam.inverted = false;
-                                        }
-                                    });
-                                ui.add_space(4.0);
-                                let step = (window.width * 0.005).clamp(0.05, 1000.0);
-                                ui.add_enabled_ui(window.function != VoiFunction::Lookup, |ui| {
-                                    theme::control_row(
-                                        ui,
-                                        p,
-                                        lang.text("窗位", "Window level"),
-                                        |ui| {
-                                            ui.add_sized(
-                                                [108.0, 26.0],
-                                                egui::DragValue::new(&mut window.center)
-                                                    .speed(step)
-                                                    .max_decimals(3),
-                                            );
-                                        },
-                                    );
-                                    theme::control_row(
-                                        ui,
-                                        p,
-                                        lang.text("窗宽", "Window width"),
-                                        |ui| {
-                                            let min = if window.function == VoiFunction::Linear {
-                                                1.0
-                                            } else {
-                                                0.001
-                                            };
-                                            ui.add_sized(
-                                                [108.0, 26.0],
-                                                egui::DragValue::new(&mut window.width)
-                                                    .speed(step)
-                                                    .range(min..=f32::MAX)
-                                                    .max_decimals(3),
-                                            );
-                                        },
-                                    );
-                                });
-                                if let Some(units) = &frame.units {
-                                    theme::kv_row(
-                                        ui,
-                                        p,
-                                        lang.text("单位", "Units"),
-                                        RichText::new(units)
-                                            .font(FontId::proportional(12.5))
-                                            .color(p.text_primary),
-                                    );
-                                }
-                                ui.add_space(2.0);
-                                theme::toggle_switch(
-                                    ui,
-                                    p,
-                                    &mut exam.inverted,
-                                    lang.text("反相", "Invert grayscale"),
+                        match &mut self.content {
+                            Content::Raster(view) => view.sidebar(ui, &mut self.camera, lang, p),
+                            Content::Slide(slide) => {
+                                let base = slide.info.levels[0];
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new(lang.text("全片切片", "Whole Slide Image"))
+                                        .size(15.0)
+                                        .strong()
+                                        .color(p.text_primary),
                                 );
-                                theme::section_divider(ui, p);
+                                ui.add_space(2.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                    for part in slide
+                                        .info
+                                        .format
+                                        .split(['·', '•', '/'])
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                    {
+                                        theme::badge(ui, p, part);
+                                    }
+                                });
+                                theme::section_title(ui, p, lang.text("属性", "Properties"));
                                 theme::kv_row(
                                     ui,
                                     p,
                                     lang.text("图像尺寸", "Dimensions"),
-                                    RichText::new(format!("{} × {} px", frame.width, frame.height))
+                                    RichText::new(format!("{} × {} px", base.width, base.height))
                                         .font(FontId::proportional(12.5))
                                         .color(p.text_primary),
                                 );
                                 theme::kv_row(
                                     ui,
                                     p,
-                                    lang.text("存储位深", "Stored bit depth"),
-                                    RichText::new(format!(
-                                        "{} bit · {}",
-                                        frame.bits,
-                                        if frame.signed {
-                                            lang.text("有符号", "signed")
-                                        } else {
-                                            lang.text("无符号", "unsigned")
-                                        }
-                                    ))
-                                    .font(FontId::proportional(12.5))
-                                    .color(p.text_primary),
+                                    lang.text("金字塔层级", "Pyramid levels"),
+                                    RichText::new(slide.info.levels.len().to_string())
+                                        .font(FontId::proportional(12.5))
+                                        .color(p.text_primary),
                                 );
+                                if let Some([x, y]) = slide.info.mpp {
+                                    theme::kv_row(
+                                        ui,
+                                        p,
+                                        lang.text("像素间距", "Pixel spacing"),
+                                        RichText::new(if (x - y).abs() < 1e-6 {
+                                            format!("{x:.4} μm")
+                                        } else {
+                                            format!("{x:.4} × {y:.4} μm")
+                                        })
+                                        .font(FontId::proportional(12.5))
+                                        .color(p.text_primary),
+                                    );
+                                }
+                                if slide.info.has_icc {
+                                    theme::kv_row(
+                                        ui,
+                                        p,
+                                        lang.text("色彩空间", "Color space"),
+                                        RichText::new("ICC → sRGB")
+                                            .font(FontId::proportional(12.5))
+                                            .color(p.text_secondary),
+                                    );
+                                }
+                                if !slide.info.associated.is_empty() {
+                                    theme::section_title(ui, p, lang.text("图像", "Images"));
+                                    let mut entries = vec![(
+                                        None,
+                                        lang.text("全片", "Whole slide").to_owned(),
+                                        slide
+                                            .canvas
+                                            .preview
+                                            .as_ref()
+                                            .map(|t| (t.id(), t.size_vec2())),
+                                    )];
+                                    for name in &slide.info.associated {
+                                        let label = match name.as_str() {
+                                            "label" => lang.text("标签", "Label"),
+                                            "macro" => lang.text("宏观图", "Overview"),
+                                            "preview" | "thumbnail" => {
+                                                lang.text("缩略图", "Thumbnail")
+                                            }
+                                            _ => name,
+                                        };
+                                        entries.push((
+                                            Some(name.clone()),
+                                            label.to_owned(),
+                                            slide
+                                                .thumbnails
+                                                .get(name)
+                                                .map(|t| (t.id(), t.size_vec2())),
+                                        ));
+                                    }
+                                    let gap = 8.0;
+                                    let w = ((ui.available_width() - gap) * 0.5).floor();
+                                    let photo_h = (w * 0.7).round();
+                                    for pair in entries.chunks(2) {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = gap;
+                                            for (name, label, texture) in pair {
+                                                let selected = slide.associated_name == *name;
+                                                if image_card(
+                                                    ui, p, w, photo_h, label, *texture, selected,
+                                                )
+                                                .clicked()
+                                                    && !selected
+                                                {
+                                                    image = Some(name.clone());
+                                                }
+                                            }
+                                        });
+                                    }
+                                }
                             }
+                            Content::Exam(exam) => {
+                                theme::section_title(ui, p, lang.text("DICOM 检查", "DICOM Study"));
+                                let active = exam.selection;
+                                for (si, study) in exam.catalog.studies.iter().enumerate() {
+                                    egui::CollapsingHeader::new(
+                                        RichText::new(study.label.get(lang))
+                                            .font(FontId::proportional(12.5))
+                                            .color(p.text_secondary),
+                                    )
+                                    .id_salt(&study.uid)
+                                    .default_open(si == active.study)
+                                    .show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing.y = 3.0;
+                                        for (se, series) in study.series.iter().enumerate() {
+                                            let label = format!(
+                                                "{} · {}",
+                                                series.modality,
+                                                series.label.get(lang)
+                                            );
+                                            let choice = Selection {
+                                                study: si,
+                                                series: se,
+                                                stack: 0,
+                                            };
+                                            let same_series =
+                                                active.study == si && active.series == se;
+                                            if theme::selectable_row(ui, p, same_series, &label)
+                                                .on_hover_text(&series.uid)
+                                                .clicked()
+                                                && !same_series
+                                            {
+                                                selected = Some(choice);
+                                            }
+                                            if same_series && series.stacks.len() > 1 {
+                                                ui.indent(&series.uid, |ui| {
+                                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                                    for (st, stack) in
+                                                        series.stacks.iter().enumerate()
+                                                    {
+                                                        let stack_label = format!(
+                                                            "{} ({})",
+                                                            stack.label.get(lang),
+                                                            stack.frames.len()
+                                                        );
+                                                        if theme::selectable_row(
+                                                            ui,
+                                                            p,
+                                                            active.stack == st,
+                                                            &stack_label,
+                                                        )
+                                                        .clicked()
+                                                            && active.stack != st
+                                                        {
+                                                            selected = Some(Selection {
+                                                                stack: st,
+                                                                ..choice
+                                                            });
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        }
+                                    });
+                                }
+                                let series =
+                                    &exam.catalog.studies[active.study].series[active.series];
+                                let stack = active.stack(&exam.catalog);
+                                theme::section_divider(ui, p);
+                                theme::kv_wrapped(
+                                    ui,
+                                    p,
+                                    lang.text("层序", "Slice order"),
+                                    stack.sort.get(lang),
+                                );
+                                ui.add_space(2.0);
+                                egui::CollapsingHeader::new(
+                                    RichText::new(lang.text("传输语法 UID", "Transfer Syntax UID"))
+                                        .font(FontId::proportional(12.5))
+                                        .color(p.text_secondary),
+                                )
+                                .show(ui, |ui| {
+                                    for syntax in &series.syntaxes {
+                                        ui.label(
+                                            RichText::new(syntax.as_ref())
+                                                .font(FontId::monospace(11.5))
+                                                .color(p.text_secondary),
+                                        );
+                                    }
+                                });
+                                if exam.catalog.skipped > 0 {
+                                    egui::CollapsingHeader::new(
+                                        RichText::new(match lang {
+                                            Language::Chinese => {
+                                                format!("跳过 {} 个目录项", exam.catalog.skipped)
+                                            }
+                                            Language::English => {
+                                                format!("Skipped items ({})", exam.catalog.skipped)
+                                            }
+                                        })
+                                        .font(FontId::proportional(12.5))
+                                        .color(p.text_secondary),
+                                    )
+                                    .show(ui, |ui| {
+                                        for warning in &exam.catalog.warnings {
+                                            ui.label(
+                                                RichText::new(warning.get(lang))
+                                                    .font(FontId::proportional(12.0))
+                                                    .color(p.text_muted),
+                                            );
+                                        }
+                                    });
+                                }
+                                if let (Some(frame), Some(window)) = (&exam.frame, &mut exam.window)
+                                {
+                                    theme::section_divider(ui, p);
+                                    theme::section_title(ui, p, lang.text("灰阶显示", "Windowing"));
+                                    let window_label =
+                                        frame.windows.iter().find(|(_, w)| w == window).map_or(
+                                            lang.text("自定义", "Custom"),
+                                            |(name, _)| name.get(lang),
+                                        );
+                                    egui::ComboBox::from_id_salt("dicom window")
+                                        .width(ui.available_width())
+                                        .selected_text(window_label)
+                                        .show_ui(ui, |ui| {
+                                            for (label, preset) in &frame.windows {
+                                                if theme::selectable_row(
+                                                    ui,
+                                                    p,
+                                                    *window == *preset,
+                                                    label.get(lang),
+                                                )
+                                                .clicked()
+                                                {
+                                                    *window = *preset;
+                                                }
+                                            }
+                                            theme::section_divider(ui, p);
+                                            if theme::selectable_row(
+                                                ui,
+                                                p,
+                                                false,
+                                                lang.text("重置显示", "Reset to default"),
+                                            )
+                                            .clicked()
+                                            {
+                                                *window = frame.default_window;
+                                                exam.inverted = false;
+                                            }
+                                        });
+                                    ui.add_space(4.0);
+                                    let step = (window.width * 0.005).clamp(0.05, 1000.0);
+                                    ui.add_enabled_ui(
+                                        window.function != VoiFunction::Lookup,
+                                        |ui| {
+                                            theme::control_row(
+                                                ui,
+                                                p,
+                                                lang.text("窗位", "Window level"),
+                                                |ui| {
+                                                    ui.add_sized(
+                                                        [108.0, 26.0],
+                                                        egui::DragValue::new(&mut window.center)
+                                                            .speed(step)
+                                                            .max_decimals(3),
+                                                    );
+                                                },
+                                            );
+                                            theme::control_row(
+                                                ui,
+                                                p,
+                                                lang.text("窗宽", "Window width"),
+                                                |ui| {
+                                                    let min =
+                                                        if window.function == VoiFunction::Linear {
+                                                            1.0
+                                                        } else {
+                                                            0.001
+                                                        };
+                                                    ui.add_sized(
+                                                        [108.0, 26.0],
+                                                        egui::DragValue::new(&mut window.width)
+                                                            .speed(step)
+                                                            .range(min..=f32::MAX)
+                                                            .max_decimals(3),
+                                                    );
+                                                },
+                                            );
+                                        },
+                                    );
+                                    if let Some(units) = &frame.units {
+                                        theme::kv_row(
+                                            ui,
+                                            p,
+                                            lang.text("单位", "Units"),
+                                            RichText::new(units)
+                                                .font(FontId::proportional(12.5))
+                                                .color(p.text_primary),
+                                        );
+                                    }
+                                    ui.add_space(2.0);
+                                    theme::toggle_switch(
+                                        ui,
+                                        p,
+                                        &mut exam.inverted,
+                                        lang.text("反相", "Invert grayscale"),
+                                    );
+                                    theme::section_divider(ui, p);
+                                    theme::kv_row(
+                                        ui,
+                                        p,
+                                        lang.text("图像尺寸", "Dimensions"),
+                                        RichText::new(format!(
+                                            "{} × {} px",
+                                            frame.width, frame.height
+                                        ))
+                                        .font(FontId::proportional(12.5))
+                                        .color(p.text_primary),
+                                    );
+                                    theme::kv_row(
+                                        ui,
+                                        p,
+                                        lang.text("存储位深", "Stored bit depth"),
+                                        RichText::new(format!(
+                                            "{} bit · {}",
+                                            frame.bits,
+                                            if frame.signed {
+                                                lang.text("有符号", "signed")
+                                            } else {
+                                                lang.text("无符号", "unsigned")
+                                            }
+                                        ))
+                                        .font(FontId::proportional(12.5))
+                                        .color(p.text_primary),
+                                    );
+                                }
+                            }
+                            Content::Empty => {}
                         }
-                        Content::Empty => {}
                     });
             });
         if let Some(selection) = selected {
@@ -1532,6 +1665,12 @@ impl Viewer {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(p.canvas_bg))
             .show(ctx, |ui| {
+                if self.desk_open
+                    && let Some(desk) = &mut self.desk
+                {
+                    desk.canvas(ui, p, lang, self.wheel_zoom);
+                    return;
+                }
                 let (rect, response) =
                     ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
                 if !rect.is_positive() {
@@ -1911,83 +2050,169 @@ impl eframe::App for Viewer {
         if let Some(path) = path {
             self.set_source(Some(path));
         }
-        if self.desk.is_none() && !ctx.wants_keyboard_input() && !egui::Popup::is_any_open(ctx) {
-            let (open, folder, fit, next, previous, zoom_in, zoom_out, info, grid) =
-                ctx.input(|i| {
+        if let Some(desk) = &mut self.desk {
+            desk.poll();
+        }
+        if !ctx.wants_keyboard_input() && !egui::Popup::is_any_open(ctx) {
+            use crate::workstation::Mode;
+            let (open, folder, info, esc, m1, m2, m3, m4) = ctx.input(|i| {
+                let plain = !i.modifiers.command && !i.modifiers.alt && !i.modifiers.ctrl;
+                (
+                    i.key_pressed(Key::O) && i.modifiers.command,
+                    i.modifiers.shift,
+                    i.key_pressed(Key::I) && plain,
+                    i.key_pressed(Key::Escape),
+                    i.key_pressed(Key::Num1) && plain,
+                    i.key_pressed(Key::Num2) && plain,
+                    i.key_pressed(Key::Num3) && plain,
+                    i.key_pressed(Key::Num4) && plain,
+                )
+            });
+            if open {
+                self.open_dialog(folder);
+            }
+            if info && !matches!(self.content, Content::Empty) {
+                self.info = !self.info;
+            }
+            if matches!(self.content, Content::Exam(_)) {
+                if (esc && self.desk_open) || m1 {
+                    self.set_exam_mode(ctx, None);
+                } else if m2 {
+                    self.set_exam_mode(ctx, Some(Mode::Mpr));
+                } else if m3 {
+                    self.set_exam_mode(ctx, Some(Mode::Compare));
+                } else if m4 {
+                    self.set_exam_mode(ctx, Some(Mode::ThreeD));
+                }
+            }
+            if self.desk_open {
+                if let Some(desk) = &mut self.desk {
+                    desk.keys(ctx);
+                }
+            } else {
+                let (fit, next, previous, zoom_in, zoom_out, grid) = ctx.input(|i| {
                     let plain = !i.modifiers.command && !i.modifiers.alt;
                     (
-                        i.key_pressed(Key::O) && i.modifiers.command,
-                        i.modifiers.shift,
                         i.key_pressed(Key::F) && plain,
                         i.key_pressed(Key::PageDown) || i.key_pressed(Key::ArrowDown),
                         i.key_pressed(Key::PageUp) || i.key_pressed(Key::ArrowUp),
                         (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) && plain,
                         i.key_pressed(Key::Minus) && plain,
-                        i.key_pressed(Key::I) && plain,
                         i.key_pressed(Key::G) && plain,
                     )
                 });
-            if grid
-                && let Content::Slide(slide) = &self.content
-                && slide.associated_name.is_none()
-            {
-                self.grid.enabled = !self.grid.enabled;
-            }
-            if open {
-                self.open_dialog(folder);
-            }
-            if fit {
-                self.camera.auto_fit = true;
-            }
-            if zoom_in {
-                self.pending_zoom = Some(ZoomAction::In);
-            }
-            if zoom_out {
-                self.pending_zoom = Some(ZoomAction::Out);
-            }
-            if info && !matches!(self.content, Content::Empty) {
-                self.info = !self.info;
-            }
-            if next {
-                self.step(1);
-            }
-            if previous {
-                self.step(-1);
+                if grid
+                    && let Content::Slide(slide) = &self.content
+                    && slide.associated_name.is_none()
+                {
+                    self.grid.enabled = !self.grid.enabled;
+                }
+                if fit {
+                    self.camera.auto_fit = true;
+                }
+                if zoom_in {
+                    self.pending_zoom = Some(ZoomAction::In);
+                }
+                if zoom_out {
+                    self.pending_zoom = Some(ZoomAction::Out);
+                }
+                if next {
+                    self.step(1);
+                }
+                if previous {
+                    self.step(-1);
+                }
             }
         }
         self.toolbar(ctx);
-        if let Some(desk) = &mut self.desk {
-            desk.show(ctx, self.language);
-            return;
-        }
-        if let Content::Exam(exam) = &self.content
-            && (exam.selection.stack(&exam.catalog).frames.len() > 1
-                || exam.selection.stack(&exam.catalog).phase.is_some())
+        if self.desk_open
+            && let Some(desk) = &mut self.desk
         {
-            let mut next = None;
-            egui::TopBottomPanel::bottom("dicom playback").show(ctx, |ui| {
-                next = self.cine.controls(
-                    ui,
-                    self.language,
-                    &exam.catalog,
-                    exam.selection,
-                    exam.displayed_index.unwrap_or(exam.index),
-                    !self.loading && self.error.is_none(),
-                );
-            });
-            if self.error.is_some() {
-                self.cine.play = false;
-            }
-            if let Some((sel, i)) = next {
-                let play = self.cine.play;
-                self.request_frame(sel, i, false);
-                self.cine.play = play;
-            }
+            let p = self.theme.palette();
+            egui::TopBottomPanel::top("workstation strip")
+                .exact_height(36.0)
+                .frame(theme::strip_frame(p))
+                .show(ctx, |ui| desk.strip(ui, p, self.language));
         }
         self.status(ctx);
         self.sidebar(ctx);
         self.canvas(ctx);
     }
+}
+
+fn slice_position_text(lang: Language, shown: usize, total: usize, spatial: bool) -> String {
+    let digits = total.ilog10() as usize + 1;
+    match lang {
+        Language::Chinese => format!(
+            "第 {:>digits$} / {total} {}",
+            shown + 1,
+            if spatial { "层" } else { "帧" }
+        ),
+        Language::English => format!(
+            "{} {:>digits$} / {total}",
+            if spatial { "Slice" } else { "Frame" },
+            shown + 1
+        ),
+    }
+}
+
+fn slider_wheel_steps(ui: &egui::Ui, scroll: &mut f32) -> i32 {
+    let mut steps = 0;
+    ui.input(|input| {
+        for event in &input.events {
+            if let egui::Event::MouseWheel { unit, delta, .. } = event {
+                if *unit != egui::MouseWheelUnit::Point || delta.y.abs() >= 8.0 {
+                    *scroll = 0.0;
+                    steps -= delta.y.signum() as i32;
+                } else {
+                    steps += wheel_steps(scroll, delta.y);
+                }
+            }
+        }
+    });
+    steps
+}
+
+fn wheel_mode_combo(
+    ui: &mut egui::Ui,
+    p: Palette,
+    lang: Language,
+    font: &FontId,
+    spatial: bool,
+    wheel_zoom: &mut bool,
+) -> bool {
+    let slice_label = if spatial {
+        lang.text("切层", "Slice")
+    } else {
+        lang.text("切帧", "Frame")
+    };
+    let current = if *wheel_zoom {
+        lang.text("缩放", "Zoom")
+    } else {
+        slice_label
+    };
+    let old = *wheel_zoom;
+    egui::ComboBox::from_id_salt("status wheel mode")
+        .selected_text(
+            RichText::new(format!("{}{}", lang.text("滚轮：", "Wheel: "), current))
+                .font(font.clone())
+                .color(p.text_secondary),
+        )
+        .width(105.0)
+        .show_ui(ui, |ui| {
+            if theme::selectable_row(ui, p, !*wheel_zoom, slice_label).clicked() {
+                *wheel_zoom = false;
+            }
+            if theme::selectable_row(ui, p, *wheel_zoom, lang.text("缩放", "Zoom")).clicked() {
+                *wheel_zoom = true;
+            }
+        })
+        .response
+        .on_hover_text(lang.text(
+            "Shift 临时切换滚轮动作",
+            "Hold Shift to switch the wheel action",
+        ));
+    old != *wheel_zoom
 }
 
 /// Thumbnail card for the slide's main image and associated images.

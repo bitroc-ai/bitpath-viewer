@@ -20,8 +20,17 @@ impl ViewPlane {
 }
 
 impl Desk {
-    pub(super) fn view(&mut self, ui: &mut egui::Ui, rect: Rect, i: usize, l: Language) {
+    pub(super) fn view(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: Palette,
+        rect: Rect,
+        i: usize,
+        l: Language,
+        wheel_zoom: bool,
+    ) {
         let compare = self.mode == Mode::Compare;
+        let orient = self.orient();
         let side = if compare { i } else { 0 };
         let reference_span = if compare && self.links[1] {
             self.primary.loaded.as_ref().map(|a| {
@@ -39,16 +48,33 @@ impl Desk {
             &mut self.primary
         } else {
             let Some(other) = self.others[side - 1].as_mut() else {
-                caption(
-                    &painter,
+                if ui
+                    .interact(rect, ui.id().with(("workstation", i)), Sense::click())
+                    .clicked()
+                {
+                    self.active = i;
+                }
+                painter.text(
                     rect.center(),
-                    l.text("选择对照序列", "Select a series"),
+                    egui::Align2::CENTER_CENTER,
+                    l.text(
+                        "点击左上角或右侧栏选择对照序列",
+                        "Choose a series from the corner badge or sidebar",
+                    ),
+                    FontId::proportional(13.),
+                    Color32::from_gray(150),
                 );
                 return;
             };
             other
         };
         let Some(loaded) = &pane.loaded else {
+            if ui
+                .interact(rect, ui.id().with(("workstation", i)), Sense::click())
+                .clicked()
+            {
+                self.active = i;
+            }
             let msg = pane
                 .error
                 .as_ref()
@@ -69,30 +95,14 @@ impl Desk {
         };
         let vol = &loaded.vol;
         let grid = &vol.grid;
-        let preview = !compare && !grid.spatial;
-        let native = compare || preview;
-        let is3 = self.mode == Mode::ThreeD && !preview;
-        let (mut u, mut v) = if is3 {
-            let u = X.rotate(Z, self.yaw);
-            (u, (Z * (-1.)).rotate(Z, self.yaw).rotate(u, self.pitch))
-        } else if native {
-            (grid.steps[0].unit(), grid.steps[1].unit())
-        } else {
-            match i {
-                0 => (X, Y),
-                1 => (X, Z * (-1.)),
-                _ => (Y, Z * (-1.)),
-            }
-        };
-        if !is3 && !native {
-            let rot = |p: Point| {
-                p.rotate(X, self.tilt.to_radians())
-                    .rotate(Z, self.angle.to_radians())
-            };
-            u = rot(u);
-            v = rot(v);
-        }
-        let n = u.cross(v).unit();
+        let Axes {
+            u,
+            v,
+            n,
+            native,
+            preview,
+            is3,
+        } = axes(orient, i, grid);
         let shape = reference_span.unwrap_or_else(|| [grid.span(u), grid.span(v)]);
         let zoom = if is3 { self.zoom3 } else { pane.zoom };
         let sc = (rect.width() / shape[0]).min(rect.height() / shape[1]) * zoom * 0.94;
@@ -125,9 +135,10 @@ impl Desk {
         let mut changed = false;
         let mut changed_mark = false;
         let mut jump = false;
+        let mut zoomed = false;
         if response.hovered() {
             let (dy, shift) = ui.input(|i| (i.raw_scroll_delta.y, i.modifiers.shift));
-            if is3 || shift {
+            if is3 || (wheel_zoom ^ shift) {
                 if dy != 0. {
                     if is3 {
                         self.zoom3 = (self.zoom3 * (dy * 0.008).exp()).clamp(0.25, 8.);
@@ -135,6 +146,7 @@ impl Desk {
                         pane.zoom = (pane.zoom * (dy * 0.008).exp()).clamp(0.2, 16.);
                         changed = true;
                     }
+                    zoomed = true;
                     ui.ctx().request_repaint();
                 }
             } else {
@@ -291,30 +303,32 @@ impl Desk {
                 ],
             ],
         );
-        let label = if is3 {
-            l.text("三维", "3D").to_owned()
-        } else if native {
-            self.study.studies[pane.sel.study].series[pane.sel.series]
-                .label
-                .get(l)
-                .to_owned()
-        } else {
-            [
-                l.text("轴位", "Axial"),
-                l.text("冠状位", "Coronal"),
-                l.text("矢状位", "Sagittal"),
-            ][i]
-                .to_owned()
-        };
         let font = egui::FontId::proportional(13.);
-        let ink = Color32::from_rgb(125, 229, 204);
-        painter.text(
-            rect.min + vec2(8., 7.),
-            egui::Align2::LEFT_TOP,
-            label,
-            font.clone(),
-            ink,
-        );
+        let ink = p.overlay_accent;
+        if !compare {
+            let label = if is3 {
+                l.text("三维", "3D").to_owned()
+            } else if native {
+                self.study.studies[pane.sel.study].series[pane.sel.series]
+                    .label
+                    .get(l)
+                    .to_owned()
+            } else {
+                [
+                    l.text("轴位", "Axial"),
+                    l.text("冠状位", "Coronal"),
+                    l.text("矢状位", "Sagittal"),
+                ][i]
+                    .to_owned()
+            };
+            painter.text(
+                rect.min + vec2(10., 8.),
+                egui::Align2::LEFT_TOP,
+                label,
+                font.clone(),
+                ink,
+            );
+        }
         if !is3 {
             let tag = |p: Point| {
                 let (c, idx) =
@@ -407,19 +421,24 @@ impl Desk {
                 }
             }
             painter.text(
-                rect.left_bottom() + vec2(7., -6.),
+                rect.left_bottom() + vec2(10., -8.),
                 egui::Align2::LEFT_BOTTOM,
                 info,
                 font,
-                Color32::WHITE,
+                p.overlay_text,
             );
         }
+        let activate = response.clicked() || response.drag_started() || changed || zoomed;
         if changed {
             pane.outside = false;
+        }
+        if activate {
+            self.active = i;
         }
         if jump {
             self.mode = Mode::Mpr;
             self.tool = Tool::Locate;
+            self.active = 0;
         }
         if changed && compare {
             self.sync(side);

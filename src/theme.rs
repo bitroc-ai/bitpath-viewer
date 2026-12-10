@@ -325,7 +325,22 @@ pub fn status_frame(p: Palette) -> egui::Frame {
         .stroke(Stroke::NONE)
 }
 
-fn optical_text_y(rect: Rect, galley: &egui::Galley) -> f32 {
+/// Vertical origin that centers text on `rect.center().y`. Alphanumeric/CJK labels measure a
+/// fixed cap glyph ("H") so sibling labels share one baseline whether or not a word contains
+/// descenders ("Original", "Compare" vs "MPR", "3D"); standalone symbol glyphs ("+", "−") center
+/// their own ink bounds on the button midline.
+fn optical_text_y(
+    painter: &egui::Painter,
+    rect: Rect,
+    font: &FontId,
+    galley: &egui::Galley,
+) -> f32 {
+    if galley.text().chars().any(char::is_alphanumeric) {
+        let cap = painter.layout_no_wrap("H".to_owned(), font.clone(), Color32::WHITE);
+        if cap.mesh_bounds.is_positive() {
+            return (rect.center().y - cap.mesh_bounds.center().y).round();
+        }
+    }
     let bounds = galley.mesh_bounds;
     if bounds.is_positive() {
         (rect.center().y - bounds.center().y).round()
@@ -343,9 +358,9 @@ pub fn optical_text(
     font: FontId,
     color: Color32,
 ) {
-    let galley = painter.layout_no_wrap(text, font, color);
+    let galley = painter.layout_no_wrap(text, font.clone(), color);
+    let y = optical_text_y(painter, rect, &font, &galley);
     let left = x.unwrap_or((rect.center().x - galley.size().x * 0.5).round());
-    let y = optical_text_y(rect, &galley);
     painter.galley(pos2(left, y), galley, color);
 }
 
@@ -406,6 +421,15 @@ pub enum Icon {
     Clock,
     Image,
     Grid,
+    Play,
+    Pause,
+    StepBack,
+    StepForward,
+    Crosshair,
+    Ruler,
+    Ellipse,
+    Link,
+    More,
 }
 
 pub fn paint_icon(painter: &egui::Painter, o: egui::Pos2, icon: Icon, c: Color32) {
@@ -519,7 +543,335 @@ pub fn paint_icon(painter: &egui::Painter, o: egui::Pos2, icon: Icon, c: Color32
                 painter.line_segment([pt(-6.5, d), pt(6.5, d)], st);
             }
         }
+        Icon::Play => {
+            painter.add(egui::Shape::convex_polygon(
+                vec![pt(-3.5, -5.5), pt(5.5, 0.0), pt(-3.5, 5.5)],
+                c,
+                Stroke::NONE,
+            ));
+        }
+        Icon::Pause => {
+            for x in [-2.5, 2.5] {
+                painter.rect_filled(Rect::from_center_size(pt(x, 0.0), vec2(2.4, 10.0)), 1.0, c);
+            }
+        }
+        Icon::StepBack | Icon::StepForward => {
+            let s = if icon == Icon::StepBack { -1.0 } else { 1.0 };
+            painter.add(egui::Shape::convex_polygon(
+                if s > 0.0 {
+                    vec![pt(-4.0, -4.5), pt(3.0, 0.0), pt(-4.0, 4.5)]
+                } else {
+                    vec![pt(4.0, -4.5), pt(4.0, 4.5), pt(-3.0, 0.0)]
+                },
+                c,
+                Stroke::NONE,
+            ));
+            painter.rect_filled(
+                Rect::from_center_size(pt(4.5 * s, 0.0), vec2(1.8, 9.0)),
+                0.8,
+                c,
+            );
+        }
+        Icon::Crosshair => {
+            painter.circle_stroke(o, 4.5, st);
+            for (a, b) in [
+                (pt(0.0, -7.5), pt(0.0, -2.5)),
+                (pt(0.0, 2.5), pt(0.0, 7.5)),
+                (pt(-7.5, 0.0), pt(-2.5, 0.0)),
+                (pt(2.5, 0.0), pt(7.5, 0.0)),
+            ] {
+                painter.line_segment([a, b], st);
+            }
+        }
+        Icon::Ruler => {
+            painter.line_segment([pt(-6.0, 4.0), pt(6.0, -4.0)], st);
+            for (x, y) in [(-6.0, 4.0), (6.0, -4.0)] {
+                painter.line_segment([pt(x - 1.6, y - 2.4), pt(x + 1.6, y + 2.4)], st);
+            }
+        }
+        Icon::Ellipse => {
+            painter.add(egui::epaint::EllipseShape::stroke(o, vec2(7.0, 4.8), st));
+            painter.circle_filled(o, 1.1, c);
+        }
+        Icon::Link => {
+            for (x, y) in [(-2.4, 1.6), (2.4, -1.6)] {
+                painter.add(egui::Shape::Rect(egui::epaint::RectShape::stroke(
+                    Rect::from_center_size(pt(x, y), vec2(7.5, 5.0)),
+                    2.5,
+                    st,
+                    StrokeKind::Middle,
+                )));
+            }
+        }
+        Icon::More => {
+            for x in [-4.5, 0.0, 4.5] {
+                painter.circle_filled(pt(x, 0.0), 1.4, c);
+            }
+        }
     }
+}
+
+/// Compact icon button for the 26 pt status bar.
+pub fn small_icon_button(
+    ui: &mut Ui,
+    p: Palette,
+    icon: Icon,
+    tip: &str,
+    selected: bool,
+) -> Response {
+    let (r, res) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+    res.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
+    let enabled = ui.is_enabled();
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(r, R_SM, p.selected_bg);
+    } else if enabled && res.is_pointer_button_down_on() {
+        painter.rect_filled(r, R_SM, p.active_bg);
+    } else if enabled && res.hovered() {
+        painter.rect_filled(r, R_SM, p.hover_bg);
+    }
+    let c = if !enabled {
+        p.text_muted.gamma_multiply(0.55)
+    } else if selected {
+        p.accent_text
+    } else if res.hovered() {
+        p.text_primary
+    } else {
+        p.text_secondary
+    };
+    paint_icon(painter, r.center(), icon, c);
+    let res = if enabled {
+        res.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        res
+    };
+    res.on_hover_text(tip).on_disabled_hover_text(tip)
+}
+
+/// Segmented control: one recessed pill holding mutually exclusive choices. Each item is
+/// `(label, disabled_reason)`; a disabled segment explains itself on hover. Returns the newly
+/// chosen index.
+pub fn segmented(
+    ui: &mut Ui,
+    p: Palette,
+    items: &[(&str, Option<&str>)],
+    selected: usize,
+) -> Option<usize> {
+    let font = FontId::proportional(12.5);
+    let widths: Vec<f32> = items
+        .iter()
+        .map(|(label, _)| {
+            ui.painter()
+                .layout_no_wrap((*label).to_owned(), font.clone(), p.text_primary)
+                .size()
+                .x
+                + 16.0
+        })
+        .collect();
+    let pad = 2.0;
+    let size = vec2(widths.iter().sum::<f32>() + pad * 2.0, 26.0);
+    let (outer, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(outer, R_SM + 1, p.surface_control);
+    let mut chosen = None;
+    let mut x = outer.left() + pad;
+    for (i, ((label, reason), w)) in items.iter().zip(&widths).enumerate() {
+        let r = Rect::from_min_size(pos2(x, outer.top() + pad), vec2(*w, size.y - pad * 2.0));
+        x += w;
+        let enabled = ui.is_enabled() && reason.is_none();
+        let res = ui.interact(
+            r,
+            ui.id().with(("segment", i, *label)),
+            if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        let on = i == selected;
+        let painter = ui.painter();
+        if on {
+            painter.rect_filled(r, R_SM, p.selected_bg);
+        } else if enabled && res.hovered() {
+            painter.rect_filled(r, R_SM, p.hover_bg);
+        }
+        let fg = if !enabled {
+            p.text_muted.gamma_multiply(0.6)
+        } else if on {
+            p.accent_text
+        } else if res.hovered() {
+            p.text_primary
+        } else {
+            p.text_secondary
+        };
+        optical_text(painter, r, None, (*label).to_owned(), font.clone(), fg);
+        if let Some(reason) = reason {
+            res.on_hover_text(*reason);
+        } else if res.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on {
+            chosen = Some(i);
+        }
+    }
+    chosen
+}
+
+/// The one slider style in the app: a thin rail with an accent fill and a round knob.
+/// Returns the response and the new position in 0..=1 while clicked or dragged.
+pub fn rail(ui: &mut Ui, p: Palette, width: f32, t: f32) -> (Response, Option<f32>) {
+    let (track, response) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click_and_drag());
+    let rail = track.shrink2(vec2(6.0, 0.0));
+    let t = t.clamp(0.0, 1.0);
+    let x = egui::lerp(rail.x_range(), t);
+    let y = rail.center().y;
+    let enabled = ui.is_enabled();
+    let painter = ui.painter();
+    painter.rect_filled(
+        Rect::from_min_max(pos2(rail.left(), y - 1.5), pos2(rail.right(), y + 1.5)),
+        1.5,
+        p.border_control,
+    );
+    painter.rect_filled(
+        Rect::from_min_max(pos2(rail.left(), y - 1.5), pos2(x, y + 1.5)),
+        1.5,
+        if enabled { p.accent } else { p.text_muted },
+    );
+    let hot = enabled && (response.hovered() || response.dragged());
+    painter.circle(
+        pos2(x, y),
+        if hot { 6.0 } else { 5.0 },
+        if p.dark {
+            Color32::from_gray(235)
+        } else {
+            Color32::WHITE
+        },
+        Stroke::new(1.0_f32, p.border_hover),
+    );
+    let next = if enabled && (response.clicked() || response.dragged()) {
+        response
+            .interact_pointer_pos()
+            .map(|pos| ((pos.x - rail.left()) / rail.width()).clamp(0.0, 1.0))
+    } else {
+        None
+    };
+    let response = if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    (response, next)
+}
+
+/// Labeled slider row for side panels and popups: `label  ──●──  value unit`.
+/// The value reads in human units via `format`; the wheel nudges by `step`.
+pub fn slider_row(
+    ui: &mut Ui,
+    p: Palette,
+    label: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+    format: impl Fn(f32) -> String,
+) -> Response {
+    let (lo, hi) = (*range.start(), *range.end());
+    let before = *value;
+    let mut out = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let label_w = 52.0;
+        let (lr, _) = ui.allocate_exact_size(vec2(label_w, 20.0), Sense::hover());
+        optical_text(
+            ui.painter(),
+            lr,
+            Some(lr.left()),
+            label.to_owned(),
+            FontId::proportional(12.5),
+            p.text_secondary,
+        );
+        let value_w = 64.0;
+        let width = (ui.available_width() - value_w - 8.0).max(60.0);
+        let t = if hi > lo {
+            (*value - lo) / (hi - lo)
+        } else {
+            0.0
+        };
+        let (response, next) = rail(ui, p, width, t);
+        if let Some(t) = next {
+            let raw = lo + t * (hi - lo);
+            *value = if step > 0.0 {
+                (lo + ((raw - lo) / step).round() * step).clamp(lo, hi)
+            } else {
+                raw
+            };
+        }
+        if response.hovered() {
+            let dy = ui.input(|i| i.smooth_scroll_delta.y);
+            if dy.abs() > 0.5 && step > 0.0 {
+                *value = (*value + step * dy.signum()).clamp(lo, hi);
+            }
+        }
+        let (vr, _) = ui.allocate_exact_size(vec2(value_w, 20.0), Sense::hover());
+        let text = format(*value);
+        let galley =
+            ui.painter()
+                .layout_no_wrap(text.clone(), FontId::monospace(12.0), p.text_primary);
+        optical_text(
+            ui.painter(),
+            vr,
+            Some(vr.right() - galley.size().x),
+            text,
+            FontId::monospace(12.0),
+            p.text_primary,
+        );
+        out = Some(response);
+    });
+    let mut response = out.expect("slider row");
+    if *value != before {
+        response.mark_changed();
+    }
+    response
+}
+
+/// Small rounded choice chip, used for presets beside a slider.
+pub fn chip(ui: &mut Ui, p: Palette, label: &str, selected: bool) -> Response {
+    let font = FontId::proportional(12.0);
+    let w = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), p.text_primary)
+        .size()
+        .x;
+    let (r, res) = ui.allocate_exact_size(vec2(w + 18.0, 24.0), Sense::click());
+    let hover = res.hovered();
+    let painter = ui.painter();
+    painter.rect_filled(
+        r,
+        12.0,
+        if selected {
+            p.selected_bg
+        } else if hover {
+            p.hover_bg
+        } else {
+            p.surface_control
+        },
+    );
+    optical_text(
+        painter,
+        r,
+        None,
+        label.to_owned(),
+        font,
+        if selected {
+            p.accent_text
+        } else {
+            p.text_secondary
+        },
+    );
+    res.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Secondary toolbar under the main toolbar: same height rhythm, panel surface.
+pub fn strip_frame(p: Palette) -> egui::Frame {
+    egui::Frame::NONE
+        .fill(p.surface_panel)
+        .inner_margin(Margin::symmetric(10, 0))
+        .stroke(Stroke::NONE)
 }
 
 /// Square icon button. `selected` draws the tinted state used by panel toggles.
@@ -721,9 +1073,10 @@ pub fn menu_item(ui: &mut Ui, p: Palette, icon: Option<Icon>, label: &str, hint:
     let hint_w = if hint.is_empty() {
         0.0
     } else {
-        let g = painter.layout_no_wrap(hint.to_owned(), FontId::proportional(11.5), p.text_muted);
+        let hint_font = FontId::proportional(11.5);
+        let g = painter.layout_no_wrap(hint.to_owned(), hint_font.clone(), p.text_muted);
+        let y = optical_text_y(painter, r, &hint_font, &g);
         let w = g.size().x;
-        let y = optical_text_y(r, &g);
         painter.galley(pos2(r.right() - 10.0 - w, y), g, p.text_muted);
         w + 16.0
     };
@@ -860,8 +1213,9 @@ pub fn toggle_switch(ui: &mut Ui, p: Palette, value: &mut bool, label: &str) -> 
         };
         let galley = ui
             .painter()
-            .layout_no_wrap(label.to_owned(), font, text_color);
-        let text_pos = pos2(rect.left() + 4.0, optical_text_y(rect, &galley));
+            .layout_no_wrap(label.to_owned(), font.clone(), text_color);
+        let y = optical_text_y(ui.painter(), rect, &font, &galley);
+        let text_pos = pos2(rect.left() + 4.0, y);
         ui.painter().galley(text_pos, galley, text_color);
 
         let track_size = vec2(32.0, 18.0);
@@ -1036,12 +1390,13 @@ pub fn zoom_bar_grid(
     } else {
         p.text_secondary
     };
+    let font = FontId::proportional(12.5);
     let galley = ui
         .painter()
-        .layout_no_wrap(spacing.to_owned(), FontId::proportional(12.5), fg);
+        .layout_no_wrap(spacing.to_owned(), font.clone(), fg);
+    let y = optical_text_y(ui.painter(), menu_rect, &font, &galley);
     let chevron_w = 12.0;
     let left = (menu_rect.center().x - (galley.size().x + chevron_w) * 0.5).round();
-    let y = optical_text_y(menu_rect, &galley);
     let text_right = left + galley.size().x;
     ui.painter().galley(pos2(left, y), galley, fg);
     // Upward chevron: the menu opens above the bar.
@@ -1221,6 +1576,19 @@ pub fn toast(
     text: &str,
     age: f32,
 ) -> bool {
+    toast_tinted(ctx, p, bottom_center, max_width, text, age, p.error_text)
+}
+
+/// Toast with a custom icon tint: accent for neutral notices, error for failures.
+pub fn toast_tinted(
+    ctx: &Context,
+    p: Palette,
+    bottom_center: egui::Pos2,
+    max_width: f32,
+    text: &str,
+    age: f32,
+    tint: Color32,
+) -> bool {
     if age > 4.2 {
         return false;
     }
@@ -1239,7 +1607,7 @@ pub fn toast(
                     ui.set_max_width(max_width);
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                        paint_icon(ui.painter(), r.center(), Icon::Info, p.error_text);
+                        paint_icon(ui.painter(), r.center(), Icon::Info, tint);
                         ui.add(
                             egui::Label::new(RichText::new(text).size(13.0).color(p.text_primary))
                                 .wrap(),
@@ -1352,6 +1720,59 @@ mod tests {
             // The canvas sits below the panels in both themes.
             let lum = |c: Color32| u32::from(c.r());
             assert!(lum(p.canvas_bg) < lum(p.surface_panel));
+        }
+    }
+
+    #[test]
+    fn segmented_labels_share_one_baseline_across_descenders_and_cjk() {
+        let ctx = Context::default();
+        install_fonts(&ctx);
+        apply_theme(&ctx, ThemeMode::Night);
+        let p = NIGHT_PALETTE;
+        for items in [
+            [
+                ("Original", None),
+                ("MPR", None),
+                ("Compare", None),
+                ("3D", None),
+            ],
+            [
+                ("原片", None),
+                ("三平面", None),
+                ("对照", None),
+                ("三维", None),
+            ],
+        ] {
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 80.0))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        segmented(ui, p, &items, 3);
+                    });
+                },
+            );
+            let ys: Vec<(String, f32, f32)> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some((
+                        t.galley.text().to_owned(),
+                        t.pos.y,
+                        t.pos.y + t.galley.mesh_bounds.min.y,
+                    )),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ys.len(), 4);
+            // Every segment in the pill must share the exact same galley y (baseline), so labels
+            // without descenders ("MPR", "3D") never drop below "Original" and "Compare".
+            assert!(
+                ys.windows(2).all(|w| (w[0].1 - w[1].1).abs() < 1e-4),
+                "mismatched baselines: {ys:?}"
+            );
         }
     }
 }

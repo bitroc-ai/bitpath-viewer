@@ -3,6 +3,7 @@ use crate::{
     dicom::{Catalog, Stack},
     i18n::Language,
     source::Selection,
+    theme::{self, Icon, Palette},
 };
 use eframe::egui;
 use std::time::{Duration, Instant};
@@ -113,9 +114,121 @@ impl Default for Cine {
     }
 }
 impl Cine {
+    /// Playback buttons for the status bar: step back, play or pause, step forward and a
+    /// settings popup. Returns the requested step (-1, 0 or 1), including timer ticks.
+    pub fn bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: Palette,
+        lang: Language,
+        len: usize,
+        phases: bool,
+        ready: bool,
+    ) -> i32 {
+        let mut delta = 0;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.add_enabled_ui(len > 1, |ui| {
+                if theme::small_icon_button(
+                    ui,
+                    p,
+                    Icon::StepBack,
+                    lang.text("上一层", "Previous"),
+                    false,
+                )
+                .clicked()
+                {
+                    self.play = false;
+                    delta = -1;
+                }
+                let (icon, tip) = if self.play {
+                    (Icon::Pause, lang.text("暂停", "Pause"))
+                } else {
+                    (Icon::Play, lang.text("播放", "Play"))
+                };
+                if theme::small_icon_button(ui, p, icon, tip, self.play).clicked() {
+                    self.play = !self.play;
+                    self.last = Instant::now();
+                }
+                if theme::small_icon_button(
+                    ui,
+                    p,
+                    Icon::StepForward,
+                    lang.text("下一层", "Next"),
+                    false,
+                )
+                .clicked()
+                {
+                    self.play = false;
+                    delta = 1;
+                }
+            });
+            let settings = theme::small_icon_button(
+                ui,
+                p,
+                Icon::More,
+                lang.text("播放设置", "Playback settings"),
+                false,
+            );
+            egui::Popup::menu(&settings)
+                .align(egui::RectAlign::TOP_START)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.set_width(250.);
+                    theme::section_title(ui, p, lang.text("播放设置", "Playback"));
+                    theme::control_row(ui, p, lang.text("方向", "Direction"), |ui| {
+                        let items = [
+                            (lang.text("正向", "Forward"), None),
+                            (lang.text("反向", "Reverse"), None),
+                        ];
+                        if let Some(i) = theme::segmented(ui, p, &items, usize::from(self.reverse))
+                        {
+                            self.reverse = i == 1;
+                        }
+                    });
+                    theme::slider_row(
+                        ui,
+                        p,
+                        lang.text("速度", "Speed"),
+                        &mut self.fps,
+                        1.0..=60.0,
+                        1.0,
+                        |v| format!("{v:.0} fps"),
+                    );
+                    theme::toggle_switch(
+                        ui,
+                        p,
+                        &mut self.repeat,
+                        lang.text("循环播放", "Loop playback"),
+                    );
+                    if phases {
+                        theme::toggle_switch(
+                            ui,
+                            p,
+                            &mut self.temporal,
+                            lang.text("固定位置播放时相", "Play phases at this position"),
+                        );
+                    }
+                });
+        });
+        if self.play && len > 1 {
+            let interval = Duration::from_secs_f32(1. / self.fps);
+            if ready && self.last.elapsed() >= interval {
+                delta = if self.reverse { -1 } else { 1 };
+                self.last = Instant::now();
+            }
+            ui.ctx().request_repaint_after(interval);
+        }
+        delta
+    }
+
+    /// Cine for the original image stack: frames, or phases at a fixed position.
+    /// Returns the next frame to request.
+    #[allow(clippy::too_many_arguments)]
     pub fn controls(
         &mut self,
         ui: &mut egui::Ui,
+        p: Palette,
         lang: Language,
         cat: &Catalog,
         sel: Selection,
@@ -129,98 +242,17 @@ impl Cine {
         } else {
             sel.stack(cat).frames.len()
         };
-        let mut delta = 0;
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .small_button("◀")
-                .on_hover_text(lang.text("上一步", "Previous"))
-                .clicked()
-            {
-                self.play = false;
-                delta = -1
-            }
-            if ui
-                .add_enabled(
-                    len > 1,
-                    egui::Button::new(if self.play {
-                        lang.text("暂停", "Pause")
-                    } else {
-                        lang.text("播放", "Play")
-                    }),
-                )
-                .clicked()
-            {
-                self.play = !self.play;
-                self.last = Instant::now();
-            }
-            if ui
-                .small_button("▶")
-                .on_hover_text(lang.text("下一步", "Next"))
-                .clicked()
-            {
-                self.play = false;
-                delta = 1
-            }
-            let settings = ui.add(
-                egui::Button::new(lang.text("播放设置", "Playback settings")).right_text(
-                    egui::Atom::custom(ui.id().with("cine chevron"), egui::vec2(10., 8.)),
-                ),
-            );
-            let center = egui::pos2(
-                settings.rect.right() - ui.spacing().button_padding.x - 5.,
-                settings.rect.center().y,
-            );
-            let stroke = ui.style().interact(&settings).fg_stroke;
-            ui.painter().add(egui::Shape::line(
-                vec![
-                    center + egui::vec2(-3.5, 1.5),
-                    center + egui::vec2(0., -2.),
-                    center + egui::vec2(3.5, 1.5),
-                ],
-                stroke,
-            ));
-            egui::Popup::menu(&settings)
-                .align(egui::RectAlign::TOP_START)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(lang.text("方向", "Direction"));
-                        ui.selectable_value(&mut self.reverse, false, lang.text("正向", "Forward"));
-                        ui.selectable_value(&mut self.reverse, true, lang.text("反向", "Reverse"));
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label(lang.text("速度", "Speed"));
-                        ui.spacing_mut().interact_size.y = 18.;
-                        ui.add(
-                            egui::Slider::new(&mut self.fps, 1.0..=60.0)
-                                .integer()
-                                .suffix(" fps"),
-                        );
-                    });
-                    ui.separator();
-                    ui.checkbox(&mut self.repeat, lang.text("循环播放", "Loop playback"));
-                    if timeline.len() > 1 {
-                        ui.checkbox(
-                            &mut self.temporal,
-                            lang.text("固定位置播放时相", "Play phases at this position"),
-                        );
-                    }
-                });
-            if temporal {
-                ui.label(format!(
+        let delta = self.bar(ui, p, lang, len, timeline.len() > 1, ready);
+        if temporal {
+            ui.label(
+                egui::RichText::new(format!(
                     "{} {}",
                     lang.text("时相", "Phase"),
                     sel.stack(cat).phase.unwrap_or_default()
-                ));
-            }
-        });
-        if self.play {
-            let interval = Duration::from_secs_f32(1. / self.fps);
-            if ready && self.last.elapsed() >= interval {
-                delta = if self.reverse { -1 } else { 1 };
-                self.last = Instant::now();
-            }
-            ui.ctx().request_repaint_after(interval);
+                ))
+                .font(egui::FontId::proportional(12.0))
+                .color(p.text_secondary),
+            );
         }
         if delta == 0 || len < 2 {
             return None;
@@ -230,7 +262,7 @@ impl Cine {
         } else {
             index
         };
-        let next = at as isize + delta;
+        let next = at as isize + delta as isize;
         if !(0..len as isize).contains(&next) && (!self.repeat || !self.play) {
             self.play = false;
             return None;
@@ -246,12 +278,20 @@ impl Cine {
         let mapped = nearest(sel.stack(cat), index, target.stack(cat));
         if mapped.is_none() {
             self.play = false;
-            ui.label(lang.text(
-                "时相空间位置无法匹配",
-                "No matching location in target phase",
-            ));
+            ui.label(
+                egui::RichText::new(lang.text(
+                    "时相空间位置无法匹配",
+                    "No matching location in target phase",
+                ))
+                .font(egui::FontId::proportional(12.0))
+                .color(p.warn_text),
+            );
         }
         mapped.map(|i| (target, i))
+    }
+
+    pub fn repeat(&self) -> bool {
+        self.repeat
     }
 }
 
@@ -269,7 +309,15 @@ pub(super) fn check_playback(cat: &Catalog, sel: Selection) {
         let mut next = None;
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                next = cine.controls(ui, Language::English, cat, sel, index, ready);
+                next = cine.controls(
+                    ui,
+                    theme::ThemeMode::Night.palette(),
+                    Language::English,
+                    cat,
+                    sel,
+                    index,
+                    ready,
+                );
             });
         });
         (next, cine.play)
