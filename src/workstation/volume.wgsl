@@ -10,6 +10,7 @@ struct Params {
 }
 
 @group(0) @binding(0) var volume: texture_3d<f32>;
+@group(0) @binding(2) var maxima: texture_3d<f32>;
 @group(0) @binding(1) var<uniform> p: Params;
 
 struct Vertex {
@@ -147,7 +148,21 @@ fn fragment(input: Vertex) -> @location(0) vec4<f32> {
     for (var i = 0u; i < 2048u; i++) {
         let t = bounds.x + f32(i) * step_size;
         if t > bounds.y + 0.0001 { break; }
-        let value = sample_at(origin + t * ray);
+        let voxel = origin + t * ray;
+        if mode >= 4u {
+            let brick = clamp(vec3<i32>(floor(voxel / 8.)), vec3<i32>(0), vec3<i32>(textureDimensions(maxima)) - 1);
+            let bound = textureLoad(maxima, brick, 0).r;
+            // Keep a small rounding margin for the normalized trilinear sum.
+            if bound < p.window.z - max(abs(p.window.z), 1.) * 0.00001 {
+                let edge = vec3<f32>(brick * 8) + select(vec3<f32>(0.), vec3<f32>(8.), ray > vec3<f32>(0.));
+                let exit = select((edge - voxel) / ray, vec3<f32>(1e20), abs(ray) < vec3<f32>(1e-10));
+                let distance = min(exit.x, min(exit.y, exit.z));
+                // Resume on the original step lattice, conservatively at or before the boundary.
+                i += u32(clamp(floor(distance / step_size) - 1., 0., 2048.));
+                continue;
+            }
+        }
+        let value = sample_at(voxel);
         if !valid(value) { continue; }
         if mode < 4u {
             switch mode {

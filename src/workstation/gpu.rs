@@ -9,7 +9,41 @@ pub struct Gpu {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
 }
-pub struct Texture(wgpu::TextureView);
+pub struct Texture {
+    voxels: wgpu::TextureView,
+    maxima: wgpu::TextureView,
+}
+
+// A brick owns interpolation cells, so its bound includes the positive-side
+// voxel on all three axes. Padding (NaN) contributes no intensity.
+fn brick_maxima(volume: &Volume) -> (wgpu::Extent3d, Vec<f32>) {
+    let [w, h, d] = volume.grid.dims;
+    let [bw, bh, bd] = [w, h, d].map(|n| n.div_ceil(8));
+    let mut maxima = vec![f32::NEG_INFINITY; bw * bh * bd];
+    for bz in 0..bd {
+        for by in 0..bh {
+            let row = &mut maxima[(bz * bh + by) * bw..][..bw];
+            for z in bz * 8..((bz + 1) * 8 + 1).min(d) {
+                for y in by * 8..((by + 1) * 8 + 1).min(h) {
+                    let offset = (z * h + y) * w;
+                    for (bx, bound) in row.iter_mut().enumerate() {
+                        let start = bx * 8;
+                        let samples = &volume.data[offset + start..offset + (start + 9).min(w)];
+                        *bound = samples.iter().copied().fold(*bound, f32::max);
+                    }
+                }
+            }
+        }
+    }
+    (
+        wgpu::Extent3d {
+            width: bw as u32,
+            height: bh as u32,
+            depth_or_array_layers: bd as u32,
+        },
+        maxima,
+    )
+}
 impl Gpu {
     pub fn new(state: egui_wgpu::RenderState) -> Self {
         let device = &state.device;
@@ -18,6 +52,16 @@ impl Gpu {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: false },
@@ -117,7 +161,26 @@ impl Gpu {
                 },
             );
         }
-        Ok(Texture(tex.create_view(&Default::default())))
+        let (extent, bounds) = brick_maxima(v);
+        let maxima = d.create_texture_with_data(
+            &self.state.queue,
+            &wgpu::TextureDescriptor {
+                label: Some("DICOM brick maxima"),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: wgpu::TextureFormat::R32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            bytemuck::cast_slice(&bounds),
+        );
+        Ok(Texture {
+            voxels: tex.create_view(&Default::default()),
+            maxima: maxima.create_view(&Default::default()),
+        })
     }
     pub fn draw(
         &self,
@@ -143,7 +206,11 @@ impl Gpu {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&tex.0),
+                    resource: wgpu::BindingResource::TextureView(&tex.voxels),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&tex.maxima),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
