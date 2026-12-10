@@ -22,6 +22,12 @@ BitPath Viewer 是一款适用于 macOS 和 Windows 的只读桌面影像查看�
 
 ### CT 和 MR 阅片
 
+![BitPath Viewer 简体中文界面中的四种胸部 CT 视图。左上为轴位原片，右上为轴位、冠状位和矢状位三平面重建，左下为同一层面的肺窗与软组织窗对照，右下为胸廓三维重建。](assets/ct-views-zh-CN.webp)
+
+四种视图均取自胸部 CT 病例 LIDC-IDRI-0001。对照视图并排显示 133 层中的第 83 层，左侧为肺窗，右侧为软组织窗。[下载此 DICOM 序列](https://services.cancerimagingarchive.net/nbia-api/services/v1/getImage?SeriesInstanceUID=1.3.6.1.4.1.14519.5.2.1.6279.6001.179049373636438705059720603192)
+
+CT 影像来自 S. G. Armato III 等人于 2015 年在 The Cancer Imaging Archive 发布的 *Data From LIDC-IDRI*。[数据集 DOI](https://doi.org/10.7937/K9/TCIA.2015.LO9QL9SX) · [CC BY 3.0 许可](https://creativecommons.org/licenses/by/3.0/)
+
 打开检查目录，选中序列。底部状态栏内的播放控件支持单步、正反向播放、循环和调速；在 **原片** 视图下，多时相序列可开启「固定位置播放时相」。
 
 通过顶部工具栏分段按钮（或快捷键 **1**–**4**、**Esc** 返回原片）在 **原片**、**三平面**、**对照** 和 **三维** 间切换，右侧信息面板（**I**）同步提供序列切换、灰阶窗与各视图参数。

@@ -20,6 +20,12 @@ Use **Fit** in the floating zoom bar, double-click the canvas, or press **F** to
 
 ### CT and MR review
 
+![BitPath Viewer in English showing an original axial chest CT slice at top left, three linked MPR planes at top right, lung and soft-tissue windows at bottom left, and a 3D volume rendering of the chest at bottom right.](assets/ct-views-en.webp)
+
+All four views use chest CT case LIDC-IDRI-0001. Compare shows slice 83 of 133 in the lung window on the left and the soft-tissue window on the right. [Download this DICOM series](https://services.cancerimagingarchive.net/nbia-api/services/v1/getImage?SeriesInstanceUID=1.3.6.1.4.1.14519.5.2.1.6279.6001.179049373636438705059720603192)
+
+CT data by S. G. Armato III et al. (2015), *Data From LIDC-IDRI*, The Cancer Imaging Archive. [Dataset DOI](https://doi.org/10.7937/K9/TCIA.2015.LO9QL9SX) · [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)
+
 Use the playback controls in the status bar to step, play forward or backward, loop, and change speed. For identified temporal phases in **Original** view, enable playback at a fixed anatomical position.
 
 Switch between **Original**, **MPR**, **Compare**, and **3D** in the toolbar (or press **1**–**4**, **Esc** for Original). Click or drag in MPR to locate the same patient point in three planes. Adjust oblique angles in the Info panel or select a slab thickness for MIP, MinIP, or average projection. Scroll to move through a plane, Shift-scroll to zoom, middle-drag to pan, or right-drag to adjust the window.
