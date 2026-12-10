@@ -212,6 +212,7 @@ pub struct Desk {
     curve_job: Option<Job<Curve>>,
     curve: Option<Result<Curve>>,
     initial_slice: Option<usize>,
+    auto_selected: bool,
     study: Arc<Catalog>,
 }
 impl Desk {
@@ -222,9 +223,14 @@ impl Desk {
         sel: Selection,
         index: usize,
     ) -> Self {
+        let selected = if volume::Grid::from_stack(sel.stack(&study), 1, 1).is_ok() {
+            sel
+        } else {
+            Self::alternative_stack(&study, sel).unwrap_or(sel)
+        };
         Self {
             gpu: Gpu::new(state),
-            primary: Pane::load(ctx, &study, sel),
+            primary: Pane::load(ctx, &study, selected),
             others: vec![None],
             mode: Mode::Mpr,
             tool: Tool::Locate,
@@ -243,7 +249,8 @@ impl Desk {
             zoom3: 1.,
             curve_job: None,
             curve: None,
-            initial_slice: Some(index),
+            initial_slice: (selected == sel).then_some(index),
+            auto_selected: selected != sel,
             study,
         }
     }
@@ -269,6 +276,7 @@ impl Desk {
             self.primary = Pane::load(ctx, &self.study, sel);
             self.primary.resume = resume;
             self.initial_slice = None;
+            self.auto_selected = false;
             self.clear_curve();
         } else {
             self.others[side - 1] = Some(Pane::load(ctx, &self.study, sel));
@@ -344,6 +352,12 @@ impl Desk {
                 && let Some(s) = self.pick_series(ui, l, 0)
             {
                 self.select(ui.ctx(), 0, s);
+            }
+            if self.auto_selected && self.mode != Mode::Compare {
+                ui.weak(l.text(
+                    "已自动选择可重建序列",
+                    "Selected a reconstructable series automatically",
+                ));
             }
             if self.mode == Mode::Compare {
                 if self.others.len() < 3 && ui.button(l.text("添加视窗", "Add pane")).clicked()
@@ -660,15 +674,16 @@ impl Desk {
                 });
                 return;
             };
-            if !v.vol.grid.spatial {
+            if let Some(reason) = &v.vol.reconstruction_error {
+                let reason = l.diagnostic(reason);
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    ui.strong(l.text("原始切面", "Native slices"));
-                    ui.label(l.text(
-                        "当前序列的空间信息不满足重建要求。",
-                        "This series lacks the regular slice geometry needed for reconstruction.",
+                    ui.strong(l.text(
+                        "无法重建 · 显示原始切面",
+                        "Reconstruction unavailable · Native slices",
                     ));
-                    if let Some(sel) = self.alternative_stack() {
+                    ui.label(reason);
+                    if let Some(sel) = Self::alternative_stack(&self.study, self.primary.sel) {
                         let series = &self.study.studies[sel.study].series[sel.series];
                         let name = series.label.get(l);
                         let total = sel.stack(&self.study).frames.len();
@@ -752,26 +767,27 @@ impl Desk {
             self.view(ui, rect, i, l);
         }
     }
-    fn alternative_stack(&self) -> Option<Selection> {
-        let current = self.primary.sel;
-        let series = &self.study.studies[current.study].series;
-        series
+    fn alternative_stack(study: &Catalog, current: Selection) -> Option<Selection> {
+        study.studies[current.study]
+            .series
             .iter()
             .enumerate()
-            .filter_map(|(i, se)| {
-                let (j, s) = se.stacks.iter().enumerate().min_by_key(|(_, s)| s.phase)?;
-                let grid = volume::Grid::from_stack(s, 1, 1).ok()?;
-                Some((
-                    grid.steps[2].norm(),
-                    Selection {
-                        study: current.study,
-                        series: i,
-                        stack: j,
-                    },
-                ))
+            .flat_map(|(series, entry)| {
+                (0..entry.stacks.len()).map(move |stack| Selection {
+                    series,
+                    stack,
+                    ..current
+                })
             })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, s)| s)
+            .filter(|&sel| {
+                sel != current && volume::Grid::from_stack(sel.stack(study), 1, 1).is_ok()
+            })
+            .max_by_key(|&sel| {
+                (
+                    sel.stack(study).frames.len(),
+                    std::cmp::Reverse((sel.series, sel.stack)),
+                )
+            })
     }
 }
 fn panel_rect(area: Rect, count: usize, index: usize) -> Rect {

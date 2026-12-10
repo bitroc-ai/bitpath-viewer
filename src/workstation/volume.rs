@@ -73,28 +73,45 @@ pub struct Grid {
 }
 impl Grid {
     pub fn from_stack(s: &Stack, w: usize, h: usize) -> Result<Self> {
-        let invalid = || {
+        let missing_geometry = || {
             Text::pair(
-                "重建需要连续、平行且具有像素间距的切层",
-                "Reconstruction requires contiguous parallel slices with patient pixel spacing",
+                "缺少切层的患者位置或方向",
+                "Missing slice position or orientation",
             )
         };
-        ensure!(s.frames.len() >= 2, invalid());
+        ensure!(
+            s.frames.len() >= 2,
+            Text::pair("重建至少需要两层影像", "At least two slices are required")
+        );
         let first = &s.frames[0];
-        let g = first.geometry.context(invalid())?;
-        let spacing = first.patient_spacing.context(invalid())?;
+        let g = first.geometry.context(missing_geometry())?;
+        let spacing = first.patient_spacing.context(Text::pair(
+            "缺少患者像素间距",
+            "Missing patient pixel spacing",
+        ))?;
         let origin = Point::from(g.position);
         let n = s.frames.len();
-        let step = (Point::from(s.frames[n - 1].geometry.context(invalid())?.position) - origin)
+        let step = (Point::from(
+            s.frames[n - 1]
+                .geometry
+                .context(missing_geometry())?
+                .position,
+        ) - origin)
             * (1. / (n - 1) as f32);
         let u = Point::from(g.row) * spacing[1] as f32;
         let v = Point::from(g.col) * spacing[0] as f32;
         let det = u.cross(v).dot(step);
-        ensure!(det > 0.000001, invalid());
+        ensure!(
+            det > 0.000001,
+            Text::pair(
+                "切层位置重叠或排列方向异常",
+                "Overlapping slice positions or invalid slice order"
+            )
+        );
         // Reject duplicate positions, gaps and irregular steps. A regular gantry tilt is affine.
         let tolerance = (step.norm() * 0.02).clamp(0.001, 0.1);
         for (i, f) in s.frames.iter().enumerate() {
-            let geo = f.geometry.context(invalid())?;
+            let geo = f.geometry.context(missing_geometry())?;
             ensure!(
                 f.reference == first.reference
                     && f.patient_spacing.is_some_and(|p| p
@@ -104,7 +121,10 @@ impl Grid {
                     && (Point::from(geo.row) - Point::from(g.row)).norm() < 0.0002
                     && (Point::from(geo.col) - Point::from(g.col)).norm() < 0.0002
                     && (Point::from(geo.position) - (origin + step * i as f32)).norm() <= tolerance,
-                invalid()
+                Text::pair(
+                    "切层的参考坐标系、方向或间距不一致",
+                    "Inconsistent slice reference frame, orientation or spacing"
+                )
             );
         }
         Ok(Self {
@@ -183,6 +203,7 @@ impl Grid {
 }
 
 pub struct Volume {
+    pub reconstruction_error: Option<anyhow::Error>,
     pub grid: Grid,
     pub data: Vec<f32>,
     pub window: Window,
@@ -196,7 +217,10 @@ impl Volume {
         let mut frames = s.frames.iter();
         let first = dec.decode(frames.next().context("Empty stack")?)?;
         let (w, h) = (first.width as usize, first.height as usize);
-        let grid = Grid::from_stack(s, w, h).unwrap_or_else(|_| Grid::native_stack(s, w, h));
+        let (grid, reconstruction_error) = match Grid::from_stack(s, w, h) {
+            Ok(grid) => (grid, None),
+            Err(e) => (Grid::native_stack(s, w, h), Some(e)),
+        };
         let size = grid
             .dims
             .into_iter()
@@ -233,6 +257,7 @@ impl Volume {
             window.width = (range[1] - range[0]).max(1.);
         }
         Ok(Self {
+            reconstruction_error,
             grid,
             data,
             window,
@@ -313,6 +338,7 @@ mod tests {
         assert!((grid.voxel(center) - Point([0.5; 3])).norm() < 1e-5);
         assert!(!grid.shares(&grid));
         let mut vol = Volume {
+            reconstruction_error: None,
             grid,
             data: (0..8).map(|v| v as f32).collect(),
             window: Window {
