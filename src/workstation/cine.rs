@@ -161,21 +161,51 @@ impl Cine {
                 self.play = false;
                 delta = 1
             }
-            ui.menu_button("Cine ▾", |ui| {
-                ui.checkbox(&mut self.reverse, lang.text("反向", "Reverse"));
-                ui.checkbox(&mut self.repeat, lang.text("循环", "Loop"));
-                ui.add(
-                    egui::Slider::new(&mut self.fps, 1.0..=60.0)
-                        .integer()
-                        .text("fps"),
-                );
-                if timeline.len() > 1 {
-                    ui.checkbox(
-                        &mut self.temporal,
-                        lang.text("固定位置播放时相", "Play phases at this position"),
-                    );
-                }
-            });
+            let settings = ui.add(
+                egui::Button::new(lang.text("播放设置", "Playback settings")).right_text(
+                    egui::Atom::custom(ui.id().with("cine chevron"), egui::vec2(10., 8.)),
+                ),
+            );
+            let center = egui::pos2(
+                settings.rect.right() - ui.spacing().button_padding.x - 5.,
+                settings.rect.center().y,
+            );
+            let stroke = ui.style().interact(&settings).fg_stroke;
+            ui.painter().add(egui::Shape::line(
+                vec![
+                    center + egui::vec2(-3.5, 1.5),
+                    center + egui::vec2(0., -2.),
+                    center + egui::vec2(3.5, 1.5),
+                ],
+                stroke,
+            ));
+            egui::Popup::menu(&settings)
+                .align(egui::RectAlign::TOP_START)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(lang.text("方向", "Direction"));
+                        ui.selectable_value(&mut self.reverse, false, lang.text("正向", "Forward"));
+                        ui.selectable_value(&mut self.reverse, true, lang.text("反向", "Reverse"));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(lang.text("速度", "Speed"));
+                        ui.spacing_mut().interact_size.y = 18.;
+                        ui.add(
+                            egui::Slider::new(&mut self.fps, 1.0..=60.0)
+                                .integer()
+                                .suffix(" fps"),
+                        );
+                    });
+                    ui.separator();
+                    ui.checkbox(&mut self.repeat, lang.text("循环播放", "Loop playback"));
+                    if timeline.len() > 1 {
+                        ui.checkbox(
+                            &mut self.temporal,
+                            lang.text("固定位置播放时相", "Play phases at this position"),
+                        );
+                    }
+                });
             if temporal {
                 ui.label(format!(
                     "{} {}",
