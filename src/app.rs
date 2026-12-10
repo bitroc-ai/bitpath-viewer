@@ -774,11 +774,17 @@ impl Viewer {
             });
     }
 
+    fn show_loading_indicator(&self) -> bool {
+        self.loading
+            && !(self.cine.play
+                && matches!(&self.content, Content::Exam(exam) if exam.displayed_index.is_some()))
+    }
+
     fn status_details(&mut self, ui: &mut egui::Ui, p: Palette) {
         let lang = self.language;
         let font = FontId::proportional(12.0);
         let mut first = true;
-        let mut item = |ui: &mut egui::Ui, text: String, color: Color32| {
+        let mut item = |ui: &mut egui::Ui, text: String, color: Color32, font: &FontId| {
             if !first {
                 let (r, _) = ui.allocate_exact_size(vec2(1.0, 12.0), Sense::hover());
                 ui.painter().rect_filled(r, 0.0, p.border_subtle);
@@ -786,12 +792,13 @@ impl Viewer {
             first = false;
             ui.label(RichText::new(text).font(font.clone()).color(color));
         };
-        if self.loading {
+        if self.show_loading_indicator() {
             ui.add(egui::Spinner::new().size(12.0).color(p.accent));
             item(
                 ui,
                 lang.text("正在读取影像…", "Loading image…").into(),
                 p.text_secondary,
+                &font,
             );
         }
         let mut requested_frame = None;
@@ -800,6 +807,7 @@ impl Viewer {
                 ui,
                 lang.text("本地 · 只读", "Local files · Read-only").into(),
                 p.text_muted,
+                &font,
             ),
             Content::Slide(slide) => {
                 let base = slide.info.levels[0];
@@ -816,7 +824,7 @@ impl Viewer {
                         }
                         None => format!("X {x:.0}  Y {y:.0} px"),
                     };
-                    item(ui, text, p.text_secondary);
+                    item(ui, text, p.text_secondary, &font);
                 }
                 if let Some(level) = slide.canvas.displayed_level
                     && slide.associated_name.is_none()
@@ -832,6 +840,7 @@ impl Viewer {
                             l.height
                         ),
                         p.text_muted,
+                        &font,
                     );
                 }
             }
@@ -841,7 +850,12 @@ impl Viewer {
                     .hover
                     .filter(|[x, y]| *x >= 0.0 && *y >= 0.0 && *x < w && *y < h)
                 {
-                    item(ui, format!("X {x:.0}  Y {y:.0} px"), p.text_secondary);
+                    item(
+                        ui,
+                        format!("X {x:.0}  Y {y:.0} px"),
+                        p.text_secondary,
+                        &font,
+                    );
                 }
             }
             Content::Exam(exam) => {
@@ -850,19 +864,20 @@ impl Viewer {
                 if total > 1 {
                     let shown = exam.displayed_index.unwrap_or(exam.index);
                     let spatial = stack.is_spatial();
+                    let digits = total.ilog10() as usize + 1;
                     let position = match lang {
                         Language::Chinese => format!(
-                            "第 {} / {total} {}",
+                            "第 {:>digits$} / {total} {}",
                             shown + 1,
                             if spatial { "层" } else { "帧" }
                         ),
                         Language::English => format!(
-                            "{} {} / {total}",
+                            "{} {:>digits$} / {total}",
                             if spatial { "Slice" } else { "Frame" },
                             shown + 1
                         ),
                     };
-                    item(ui, position, p.text_secondary);
+                    item(ui, position, p.text_secondary, &FontId::monospace(12.0));
                     let (track, response) =
                         ui.allocate_exact_size(vec2(100.0, 20.0), Sense::click_and_drag());
                     let rail = track.shrink2(vec2(5.0, 0.0));
@@ -954,7 +969,7 @@ impl Viewer {
             }
         }
         if let Some(size) = self.file_size {
-            item(ui, human_size(size), p.text_muted);
+            item(ui, human_size(size), p.text_muted, &font);
         }
         if let Some(error) = &self.error {
             let error = lang.diagnostic(error);
@@ -1620,7 +1635,7 @@ impl Viewer {
                     .hover_pos()
                     .filter(|_| size.is_some())
                     .map(|pos| self.camera.unproject(rect, pos));
-                let mut busy = self.loading;
+                let mut busy = self.show_loading_indicator();
                 match &mut self.content {
                     Content::Raster(view) => {
                         view.draw(&painter, &response, &self.camera, rect, lang)
