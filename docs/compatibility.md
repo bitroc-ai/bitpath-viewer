@@ -33,6 +33,12 @@ The oblique CT fixture puts filenames, instance numbers, and Z coordinates in a 
 
 A 2,318 × 3,056 DX image with 12 stored bits also passed. Its Explicit VR Little Endian header contained zeroed VR bytes in top-level short-form elements. The reader recovers those fields in memory and rejects truncated pixel data.
 
+### Viewing and reconstruction
+
+A stack can open in Original view even when its geometry is unsuitable for MPR or 3D. Reconstruction requires at least two slices with patient positions, consistent orientations and pixel spacing, and regularly spaced positions. A regular gantry tilt is supported. The decoded volume is limited to 768 MiB of voxel data and must fit the GPU’s 3D texture dimensions.
+
+Compare is available when the study contains at least two images. Spatial linking additionally requires compatible patient reference frames and nearly parallel planes. Panes can still be browsed independently when the geometry is incompatible. A position outside the other stack’s coverage is marked as out of range.
+
 ## Package checks
 
 The macOS baseline ran the executable from a mounted DMG with network and Homebrew library access blocked. A separate Metal window check confirmed CT slice changes and orientation labels. The cross-built Windows x64 installer passed integrity and contents checks. The baseline left Windows offline GUI testing, real enhanced multiframe studies, and cross-platform comparisons with reference viewers open.

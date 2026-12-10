@@ -13,10 +13,10 @@ Open a file or a DICOM study folder from the **Open** menu, or drop it onto the 
 | Input | What to expect |
 | --- | --- |
 | Whole-slide image | Open the slide file. For MRXS, VMS, and VMU, keep the companion files in their original relative locations. Scroll to zoom and drag to pan. Click a region in the collapsible **Navigator** to center it, or drag the viewport rectangle to pan. The viewer loads visible tiles on demand. |
-| Grayscale DICOM | Open one file or a folder to scan it recursively. Select a series, phase, or echo in the Info panel. Scroll through slices, Shift-scroll to zoom, and right-drag to adjust window and level. The acquisition plane opens by default. |
+| Grayscale DICOM | Open one file or a folder to scan it recursively. Select a series, phase, or echo in the Info panel. By default, scroll through slices and Shift-scroll to zoom. The status bar lets you swap those actions. Right-drag to adjust window and level. The acquisition plane opens by default. |
 | JPEG, PNG, or static WebP | Hover to inspect pixel coordinates and values. For PNG masks, select binary, class, or instance mode. Grayscale and indexed masks preserve the original sample IDs. In Aura RGB instance mode, the ID is `R * 256 + G` and the class is `B`. |
 
-Use **Fit** in the floating zoom bar, double-click the canvas, or press **F** to fit the image. Select **1:1** in the zoom bar to show the image at native pixel size. Raster files and individual DICOM frames are limited to 16,777,216 pixels. DICOM objects are limited to 384 MiB. See [format coverage and known issues](docs/compatibility.md) for tested formats.
+For slides, raster images, and original DICOM frames, use **Fit** in the floating zoom bar, double-click the canvas, or press **F** to fit the image. Select **1:1** in the zoom bar to show the image at native pixel size. Raster files and individual DICOM frames are limited to 16,777,216 pixels. DICOM objects are limited to 384 MiB. See [format coverage and known issues](docs/compatibility.md) for tested formats.
 
 ### CT and MR review
 
@@ -26,15 +26,15 @@ All four views use chest CT case LIDC-IDRI-0001. Compare shows slice 83 of 133 i
 
 CT data by S. G. Armato III et al. (2015), *Data From LIDC-IDRI*, The Cancer Imaging Archive. [Dataset DOI](https://doi.org/10.7937/K9/TCIA.2015.LO9QL9SX) · [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)
 
-Use the playback controls in the status bar to step, play forward or backward, loop, and change speed. For identified temporal phases in **Original** view, enable playback at a fixed anatomical position.
+In Original, MPR, and Compare, the status bar provides single-step and Cine playback for a browsable stack. In MPR and Compare it follows the active pane. Playback defaults to 12 fps and can run forward or backward at 1–60 fps, with optional looping. For identified temporal phases in **Original** view, enable playback at a fixed anatomical position.
 
-Switch between **Original**, **MPR**, **Compare**, and **3D** in the toolbar (or press **1**–**4**, **Esc** for Original). Click or drag in MPR to locate the same patient point in three planes. Adjust oblique angles in the Info panel or select a slab thickness for MIP, MinIP, or average projection. Scroll to move through a plane, Shift-scroll to zoom, middle-drag to pan, or right-drag to adjust the window.
+Switch between **Original**, **MPR**, **Compare**, and **3D** in the toolbar (or press **1**–**4**, **Esc** for Original). Click or drag in MPR to locate the same patient point in three planes. Adjust oblique angles in the Info panel or select a slab thickness for MIP, MinIP, or average projection. With the default wheel setting, scroll to move through a plane and Shift-scroll to zoom. Middle-drag to pan or right-drag to adjust the window.
 
-In **Compare**, switch between two, three, or four panes and pick each pane’s series from its corner badge or the Info panel. Position linking checks the frame of reference, orientation, and coverage. Zoom, pan, and window linking have separate controls. In **3D**, rotate or clip the surface or volume rendering, adjust threshold, opacity, and clip depth in the Info panel, then click visible material to locate it in MPR. MR thresholds use the selected acquisition’s signal scale.
+In studies with at least two images, **Compare** lets you switch between two, three, or four panes and pick each pane’s series from its corner badge or the Info panel. Position linking selects the closest acquired slice in patient space after checking the frame of reference, orientation, and coverage. When slice spacing differs, several thin slices can map to one thick slice. Zoom, pan, and window linking have separate controls. In **3D**, rotate or clip the surface or volume rendering, adjust threshold, opacity, and clip depth in the Info panel, then click visible material to locate it in MPR. MR thresholds use the selected acquisition’s signal scale.
 
 Drag with **Length** (**D**) or **Ellipse ROI** (**E**) to measure distance, area, and mean intensity. For a temporal acquisition, a primary ROI can be sampled across phases using patient coordinates. The curve uses acquisition times when available and ordered, otherwise phase numbers. Patient motion can change which tissue lies inside the ROI. Switching back to **Original** opens the primary selection at the nearest acquired slice.
 
-Reconstruction requires consistent patient geometry and regular slice spacing. Native-plane viewing remains available for irregular stacks. Volume decoding is on demand, with a 768 MiB per-volume budget and the GPU’s 3D texture size limit.
+When entering MPR or 3D from Original, the viewer keeps the current stack if its geometry supports reconstruction. Otherwise it selects the eligible stack with the most frames in the same study. If none qualify, the MPR and 3D controls are disabled. If you select an irregular stack within reconstruction, the viewer shows native slices and the reason reconstruction is unavailable. Volume decoding is on demand, with a 768 MiB per-volume budget and the GPU’s 3D texture size limit.
 
 ### WSI reference grid
 
@@ -73,6 +73,7 @@ Start with [src/source.rs](src/source.rs). Both the desktop app and `--inspect` 
 | Study grouping, slice order, or pixel decoding | [src/dicom/](src/dicom/) — study catalog, frame geometry, and grayscale decoding |
 | PNG masks, sample values, or image metadata | [src/raster.rs](src/raster.rs) and [src/raster/metadata.rs](src/raster/metadata.rs) |
 | Interface controls and navigation | [src/app.rs](src/app.rs) for the egui interface, [src/theme.rs](src/theme.rs) for themes and controls, and [src/navigator.rs](src/navigator.rs) for the slide overview |
+| MPR, linked comparison, 3D, or Cine | [src/workstation/](src/workstation/) |
 | WSI grid or rendering | [src/grid.rs](src/grid.rs) for the reference grid and [src/render.rs](src/render.rs) for the camera and rendering |
 
 ## Test and package
