@@ -189,6 +189,29 @@ pub struct Stack {
     pub sort: Text,
 }
 
+impl Stack {
+    pub fn is_spatial(&self) -> bool {
+        if let Some(first) = self.frames.first().and_then(|f| f.geometry) {
+            if self.frames.iter().any(|f| {
+                f.geometry.is_some_and(|g| {
+                    g.position
+                        .iter()
+                        .zip(first.position)
+                        .any(|(a, b)| (a - b).abs() > 1e-4)
+                })
+            }) {
+                return true;
+            }
+            if self.frames.iter().all(|f| f.geometry.is_some()) {
+                return false;
+            }
+        }
+        self.frames
+            .first()
+            .is_some_and(|f| matches!(f.modality.as_ref(), "CT" | "MR" | "PT"))
+    }
+}
+
 #[derive(Debug)]
 pub struct Series {
     pub label: Text,

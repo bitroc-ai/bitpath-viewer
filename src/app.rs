@@ -72,6 +72,7 @@ pub struct Viewer {
     nav_collapsed: bool,
     toast: Option<(String, Instant)>,
     last_error: String,
+    wheel_zoom: bool,
 }
 
 const RECENT_LIMIT: usize = 8;
@@ -111,6 +112,39 @@ fn recent_store() -> Option<PathBuf> {
             .join("bitpath-viewer")
     };
     Some(base.join("recent.txt"))
+}
+
+fn wheel_store() -> Option<PathBuf> {
+    Some(recent_store()?.with_file_name("wheel-mode.txt"))
+}
+
+fn load_wheel_zoom() -> bool {
+    wheel_store()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .is_some_and(|s| s.trim() == "zoom")
+}
+
+fn save_wheel_zoom(zoom: bool) {
+    if let Some(path) = wheel_store() {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, if zoom { "zoom" } else { "slice" });
+    }
+}
+
+fn zooms_on_scroll(multi: bool, preference: bool, shift: bool) -> bool {
+    !multi || (preference ^ shift)
+}
+
+fn wheel_steps(accumulated: &mut f32, delta: f32) -> i32 {
+    if *accumulated * delta < 0.0 {
+        *accumulated = 0.0;
+    }
+    *accumulated += delta;
+    let steps = (*accumulated / 35.0).trunc().clamp(-6.0, 6.0) as i32;
+    *accumulated -= steps as f32 * 35.0;
+    -steps
 }
 
 fn load_recent() -> Vec<PathBuf> {
@@ -193,6 +227,7 @@ impl Viewer {
             nav_collapsed: false,
             toast: None,
             last_error: String::new(),
+            wheel_zoom: load_wheel_zoom(),
         };
         if let Some(path) = start {
             app.set_source(Some(path));
@@ -344,10 +379,7 @@ impl Viewer {
                             Ok(texture) => {
                                 exam.index = index;
                                 exam.displayed_index = Some(index);
-                                let old_default =
-                                    exam.frame.as_ref().map(|frame| frame.default_window);
                                 if exam.window.is_none()
-                                    || exam.window == old_default
                                     || (exam
                                         .window
                                         .is_some_and(|w| w.function == VoiFunction::Lookup)
@@ -680,7 +712,7 @@ impl Viewer {
             .on_hover_text(path.display().to_string());
     }
 
-    fn status(&self, ctx: &Context) {
+    fn status(&mut self, ctx: &Context) {
         let p = self.theme.palette();
         egui::TopBottomPanel::bottom("status")
             .exact_height(26.0)
@@ -700,7 +732,7 @@ impl Viewer {
             });
     }
 
-    fn status_details(&self, ui: &mut egui::Ui, p: Palette) {
+    fn status_details(&mut self, ui: &mut egui::Ui, p: Palette) {
         let lang = self.language;
         let font = FontId::proportional(12.0);
         let mut first = true;
@@ -720,7 +752,8 @@ impl Viewer {
                 p.text_secondary,
             );
         }
-        match &self.content {
+        let mut requested_frame = None;
+        match &mut self.content {
             Content::Empty if !self.loading => item(
                 ui,
                 lang.text("本地 · 只读", "Local files · Read-only").into(),
@@ -770,28 +803,112 @@ impl Viewer {
                 }
             }
             Content::Exam(exam) => {
-                let n = exam.index + 1;
-                let total = exam.selection.stack(&exam.catalog).frames.len();
-                item(
-                    ui,
-                    match lang {
-                        Language::Chinese => format!("第 {n} / {total} 帧"),
-                        Language::English => format!("Frame {n} of {total}"),
-                    },
-                    p.text_secondary,
-                );
-                if let Some(shown) = exam.displayed_index.filter(|i| *i != exam.index) {
-                    item(
-                        ui,
-                        match lang {
-                            Language::Chinese => format!("画布仍显示第 {} 帧", shown + 1),
-                            Language::English => format!("Showing frame {}", shown + 1),
-                        },
-                        p.text_muted,
+                let stack = exam.selection.stack(&exam.catalog);
+                let total = stack.frames.len();
+                if total > 1 {
+                    let shown = exam.displayed_index.unwrap_or(exam.index);
+                    let spatial = stack.is_spatial();
+                    let position = match lang {
+                        Language::Chinese => format!(
+                            "第 {} / {total} {}",
+                            shown + 1,
+                            if spatial { "层" } else { "帧" }
+                        ),
+                        Language::English => format!(
+                            "{} {} / {total}",
+                            if spatial { "Slice" } else { "Frame" },
+                            shown + 1
+                        ),
+                    };
+                    item(ui, position, p.text_secondary);
+                    let (track, response) =
+                        ui.allocate_exact_size(vec2(100.0, 20.0), Sense::click_and_drag());
+                    let rail = track.shrink2(vec2(5.0, 0.0));
+                    ui.painter().line_segment(
+                        [rail.left_center(), rail.right_center()],
+                        Stroke::new(2.0_f32, p.border_subtle),
                     );
+                    let x = egui::lerp(rail.x_range(), shown as f32 / (total - 1) as f32);
+                    ui.painter()
+                        .circle_filled(pos2(x, rail.center().y), 4.0, p.text_secondary);
+                    if (response.clicked() || response.dragged())
+                        && let Some(pos) = response.interact_pointer_pos()
+                    {
+                        let index = (((pos.x - rail.left()) / rail.width()).clamp(0.0, 1.0)
+                            * (total - 1) as f32)
+                            .round() as usize;
+                        requested_frame = Some((exam.selection, index));
+                    }
+                    if response.hovered() {
+                        let mut steps = 0;
+                        ui.input(|input| {
+                            for event in &input.events {
+                                if let egui::Event::MouseWheel { unit, delta, .. } = event {
+                                    if *unit != egui::MouseWheelUnit::Point || delta.y.abs() >= 8.0
+                                    {
+                                        exam.scroll = 0.0;
+                                        steps -= delta.y.signum() as i32;
+                                    } else {
+                                        steps += wheel_steps(&mut exam.scroll, delta.y);
+                                    }
+                                }
+                            }
+                        });
+                        if steps != 0 {
+                            requested_frame = Some((
+                                exam.selection,
+                                exam.index
+                                    .saturating_add_signed(steps as isize)
+                                    .min(total - 1),
+                            ));
+                        }
+                    }
+                    ui.separator();
+                    let slice_label = if spatial {
+                        lang.text("切层", "Slice")
+                    } else {
+                        lang.text("切帧", "Frame")
+                    };
+                    let current = if self.wheel_zoom {
+                        lang.text("缩放", "Zoom")
+                    } else {
+                        slice_label
+                    };
+                    let old_mode = self.wheel_zoom;
+                    egui::ComboBox::from_id_salt("status wheel mode")
+                        .selected_text(
+                            RichText::new(format!("{}{}", lang.text("滚轮：", "Wheel: "), current))
+                                .font(font.clone())
+                                .color(p.text_secondary),
+                        )
+                        .width(105.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.wheel_zoom, false, slice_label);
+                            ui.selectable_value(
+                                &mut self.wheel_zoom,
+                                true,
+                                lang.text("缩放", "Zoom"),
+                            );
+                        })
+                        .response
+                        .on_hover_text(lang.text(
+                            "Shift 临时切换滚轮动作",
+                            "Hold Shift to switch the wheel action",
+                        ));
+                    if old_mode != self.wheel_zoom {
+                        exam.scroll = 0.0;
+                        save_wheel_zoom(self.wheel_zoom);
+                    }
                 }
             }
             Content::Empty => {}
+        }
+        if let Some((selection, index)) = requested_frame {
+            if let Content::Exam(exam) = &self.content
+                && index != exam.index
+            {
+                self.request_frame(selection, index, false);
+            }
         }
         if let Some(size) = self.file_size {
             item(ui, human_size(size), p.text_muted);
@@ -1406,12 +1523,31 @@ impl Viewer {
                         ZoomAction::Out => self.camera.zoom(0.8, rect.center(), rect, size),
                     }
                 }
-                let (scroll, pinch, modifiers) =
-                    ctx.input(|i| (i.raw_scroll_delta.y, i.zoom_delta(), i.modifiers));
-                let on_canvas = response.hovered();
-                let zoom_scroll = !matches!(&self.content, Content::Exam(_))
-                    || modifiers.shift
-                    || modifiers.command;
+                let (scroll, discrete, pinch, modifiers) = ctx.input(|i| {
+                    let mut scroll = 0.0;
+                    let mut discrete = false;
+                    for event in &i.events {
+                        if let egui::Event::MouseWheel { unit, delta, modifiers } = event {
+                            let amount = if delta.y != 0.0 { delta.y } else if modifiers.shift { delta.x } else { 0.0 };
+                            scroll += match unit { egui::MouseWheelUnit::Line => amount * 35.0, egui::MouseWheelUnit::Page => amount * 35.0, egui::MouseWheelUnit::Point => amount };
+                            discrete |= *unit != egui::MouseWheelUnit::Point || amount.abs() >= 8.0;
+                        }
+                    }
+                    (scroll, discrete, i.zoom_delta(), i.modifiers)
+                });
+                let multi = matches!(&self.content, Content::Exam(e) if e.selection.stack(&e.catalog).frames.len() > 1);
+                let compact = rect.width() < 420.0;
+                let grid = matches!(&self.content, Content::Slide(s) if s.associated_name.is_none());
+                let bar_w = theme::zoom_bar_width(compact, grid);
+                let bar = Rect::from_min_size(
+                    pos2((rect.center().x - bar_w * 0.5).max(rect.left() + 4.0),
+                         rect.bottom() - theme::EDGE - theme::CONTROL_H),
+                    vec2(bar_w, theme::CONTROL_H));
+                let controls = size.is_some() && rect.height() > 160.0;
+                let pointer = ctx.input(|i| i.pointer.hover_pos());
+                let over_controls = pointer.is_some_and(|pos| controls && bar.expand(2.0).contains(pos));
+                let on_canvas = response.hovered() && !over_controls;
+                let zoom_scroll = zooms_on_scroll(multi, self.wheel_zoom, modifiers.shift);
                 if let Some(size) = size {
                     if self.camera.auto_fit {
                         self.camera.fit(rect, size);
@@ -1497,15 +1633,12 @@ impl Viewer {
                         }
                     }
                     Content::Exam(exam) => {
-                        if on_canvas && !zoom_scroll && pinch == 1.0 && scroll != 0.0 {
-                            if exam.scroll * scroll < 0.0 {
+                        if multi && (on_canvas && !zoom_scroll) && pinch == 1.0 && scroll != 0.0 {
+                            if discrete {
                                 exam.scroll = 0.0;
-                            }
-                            exam.scroll += scroll;
-                            if exam.scroll.abs() >= 18.0 {
-                                step = -(exam.scroll / 35.0).abs().clamp(1.0, 6.0).floor() as i32
-                                    * exam.scroll.signum() as i32;
-                                exam.scroll = 0.0;
+                                step = -(scroll.signum() as i32);
+                            } else {
+                                step = wheel_steps(&mut exam.scroll, scroll);
                             }
                         }
                         if let (Some([w, h]), Some(frame), Some(texture), Some(window)) =
@@ -1547,20 +1680,10 @@ impl Viewer {
                 if busy {
                     theme::progress_line(&painter, p, rect);
                 }
-                let compact = rect.width() < 420.0;
-                // The reference grid lives in the zoom bar, only for the main slide image.
                 let grid_calibrated = match &self.content {
                     Content::Slide(s) if s.associated_name.is_none() => Some(s.info.mpp.is_some()),
                     _ => None,
                 };
-                let bar_w = theme::zoom_bar_width(compact, grid_calibrated.is_some());
-                let bar = Rect::from_min_size(
-                    pos2(
-                        (rect.center().x - bar_w * 0.5).max(rect.left() + theme::EDGE),
-                        rect.bottom() - theme::EDGE - theme::CONTROL_H,
-                    ),
-                    vec2(bar_w, theme::CONTROL_H),
-                );
                 if size.is_some() && rect.height() > 160.0 {
                     let ratio = self.camera.pixel_scale() * f64::from(ctx.pixels_per_point());
                     if let Some(action) = theme::zoom_bar(
@@ -1877,5 +2000,30 @@ fn orientation(
             p.overlay_bg,
         );
         painter.text(pos, alignment, label, font, p.overlay_accent);
+    }
+}
+
+#[cfg(test)]
+mod interaction_tests {
+    use super::{wheel_steps, zooms_on_scroll};
+
+    #[test]
+    fn wheel_modes_and_shift_follow_active_stack() {
+        for preference in [false, true] {
+            for shift in [false, true] {
+                assert!(zooms_on_scroll(false, preference, shift));
+                assert_eq!(zooms_on_scroll(true, preference, shift), preference ^ shift);
+            }
+        }
+    }
+
+    #[test]
+    fn continuous_scroll_retains_remainder_and_reverses_cleanly() {
+        let mut remainder = 0.0;
+        assert_eq!(wheel_steps(&mut remainder, -20.0), 0);
+        assert_eq!(wheel_steps(&mut remainder, -20.0), 1);
+        assert_eq!(remainder, -5.0);
+        assert_eq!(wheel_steps(&mut remainder, 35.0), -1);
+        assert_eq!(remainder, 0.0);
     }
 }
