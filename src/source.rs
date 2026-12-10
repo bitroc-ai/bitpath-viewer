@@ -99,11 +99,16 @@ pub enum Event {
     Frame {
         selection: Selection,
         index: usize,
-        data: Arc<dicom::GrayFrame>,
+        data: dicom::DisplayFrame,
     },
     Associated(String, RgbaImage),
     /// Small preview of an associated image (label, macro, thumbnail) for the info panel.
     Thumbnail(String, RgbaImage),
+    FrameFailure {
+        selection: Selection,
+        index: usize,
+        error: anyhow::Error,
+    },
     Failure(anyhow::Error),
 }
 
@@ -298,7 +303,24 @@ fn run(inbox: &Inbox, tx: &mpsc::SyncSender<(Ticket, Event)>, ctx: &egui::Contex
                             if !dicom::can_decode(&reference.syntax) {
                                 unsupported.insert(reference.syntax.clone());
                             }
-                            error.get_or_insert(err);
+                            let name = reference
+                                .path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy();
+                            let number = i + 1;
+                            let context = if stack.is_reference {
+                                Text::pair(
+                                    format!("参考图 {number}（{name}）"),
+                                    format!("Reference image {number} ({name})"),
+                                )
+                            } else {
+                                Text::pair(
+                                    format!("图像 {number}（{name}）"),
+                                    format!("Image {number} ({name})"),
+                                )
+                            };
+                            error.get_or_insert((i, err.context(context)));
                         }
                     }
                 }
@@ -314,8 +336,15 @@ fn run(inbox: &Inbox, tx: &mpsc::SyncSender<(Ticket, Event)>, ctx: &egui::Contex
                             let _ = frames.get(neighbor, frame);
                         }
                     }
-                } else if let Some(error) = error {
-                    send(Event::Failure(error), true);
+                } else if let Some((index, error)) = error {
+                    send(
+                        Event::FrameFailure {
+                            selection,
+                            index,
+                            error,
+                        },
+                        true,
+                    );
                 }
             }
             _ => {}
@@ -327,19 +356,19 @@ fn run(inbox: &Inbox, tx: &mpsc::SyncSender<(Ticket, Event)>, ctx: &egui::Contex
 struct FrameCache {
     selection: Option<Selection>,
     decoder: dicom::Decoder,
-    entries: VecDeque<(usize, Arc<dicom::GrayFrame>)>,
+    entries: VecDeque<(usize, dicom::DisplayFrame)>,
     bytes: usize,
 }
 
 impl FrameCache {
-    fn get(&mut self, i: usize, frame: &dicom::FrameRef) -> Result<Arc<dicom::GrayFrame>> {
+    fn get(&mut self, i: usize, frame: &dicom::FrameRef) -> Result<dicom::DisplayFrame> {
         if let Some(index) = self.entries.iter().position(|(key, _)| *key == i) {
             let entry = self.entries.remove(index).unwrap();
             let value = entry.1.clone();
             self.entries.push_back(entry);
             return Ok(value);
         }
-        let value = Arc::new(self.decoder.decode(frame)?);
+        let value = self.decoder.display(frame)?;
         let size = value.byte_len();
         while self.entries.len() >= 5 || self.bytes + size > FRAME_BUDGET {
             let Some((_, old)) = self.entries.pop_front() else {
@@ -429,8 +458,18 @@ pub fn inspect(path: &Path) -> Result<()> {
                         let indices = [0, stack.frames.len() / 2, stack.frames.len() - 1];
                         for index in std::collections::BTreeSet::from(indices) {
                             let reference = &stack.frames[index];
-                            match decoder.decode(reference) {
-                                Ok(img) => {
+                            match decoder.display(reference) {
+                                Ok(dicom::DisplayFrame::Color(img)) => println!(
+                                    "{} · {} · frame {}/{} · {} × {} · RGB 8 bit · {:?}",
+                                    series.modality,
+                                    stack.label,
+                                    index + 1,
+                                    stack.frames.len(),
+                                    img.width(),
+                                    img.height(),
+                                    img.get_pixel(0, 0).0
+                                ),
+                                Ok(dicom::DisplayFrame::Gray(img)) => {
                                     if first {
                                         println!(
                                             "first image {} ms",

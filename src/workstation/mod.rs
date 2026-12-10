@@ -348,18 +348,21 @@ impl Desk {
         }
     }
     pub fn can_compare(study: &Catalog, sel: Selection) -> bool {
-        study.studies[sel.study]
-            .series
-            .iter()
-            .flat_map(|series| &series.stacks)
-            .flat_map(|stack| &stack.frames)
-            .nth(1)
-            .is_some()
+        !sel.stack(study).is_reference
+            && study.studies[sel.study]
+                .series
+                .iter()
+                .flat_map(|series| &series.stacks)
+                .filter(|stack| !stack.is_reference)
+                .flat_map(|stack| &stack.frames)
+                .nth(1)
+                .is_some()
     }
     /// Whether MPR and 3D can open on this study, directly or on another series.
     pub fn can_reconstruct(study: &Catalog, sel: Selection) -> bool {
-        volume::Grid::from_stack(sel.stack(study), 1, 1).is_ok()
-            || Self::alternative_stack(study, sel).is_some()
+        !sel.stack(study).is_reference
+            && (volume::Grid::from_stack(sel.stack(study), 1, 1).is_ok()
+                || Self::alternative_stack(study, sel).is_some())
     }
     pub fn same_study(&self, study: &Arc<Catalog>) -> bool {
         Arc::ptr_eq(&self.study, study)
@@ -690,7 +693,12 @@ impl Desk {
         let mut next = None;
         ui.spacing_mut().item_spacing.y = 3.0;
         for (i, se) in self.study.studies[study].series.iter().enumerate() {
-            let mut order = (0..se.stacks.len()).collect::<Vec<_>>();
+            let mut order = (0..se.stacks.len())
+                .filter(|&j| !se.stacks[j].is_reference)
+                .collect::<Vec<_>>();
+            if order.is_empty() {
+                continue;
+            }
             order.sort_by_key(|&j| se.stacks[j].phase);
             let first = Selection {
                 study,
@@ -705,7 +713,7 @@ impl Desk {
                     .unwrap_or_else(|| "—".into()),
                 se.label.get(l)
             );
-            let frames: usize = se.stacks.iter().map(|s| s.frames.len()).sum();
+            let frames: usize = order.iter().map(|&j| se.stacks[j].frames.len()).sum();
             let tip = match l {
                 Language::Chinese => format!("{} · {frames} 幅图像", se.modality),
                 Language::English => format!("{} · {frames} images", se.modality),

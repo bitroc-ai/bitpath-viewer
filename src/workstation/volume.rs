@@ -73,6 +73,13 @@ pub struct Grid {
 }
 impl Grid {
     pub fn from_stack(s: &Stack, w: usize, h: usize) -> Result<Self> {
+        ensure!(
+            !s.is_reference,
+            Text::pair(
+                "参考图仅供二维浏览",
+                "Reference images are available in the original view"
+            )
+        );
         let missing_geometry = || {
             Text::pair(
                 "缺少切层的患者位置或方向",

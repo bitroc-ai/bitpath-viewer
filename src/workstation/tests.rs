@@ -84,6 +84,7 @@ fn local_study_geometry_and_gpu() {
     // equal slice index when the reference frame or coverage does not match.
     let source = sel.stack(&cat);
     let mut altered = dicom::Stack {
+        is_reference: false,
         label: source.label.clone(),
         frames: source.frames.clone(),
         sort: source.sort.clone(),

@@ -33,6 +33,8 @@ The oblique CT fixture puts filenames, instance numbers, and Z coordinates in a 
 
 A 2,318 × 3,056 DX image with 12 stored bits also passed. Its Explicit VR Little Endian header contained zeroed VR bytes in top-level short-form elements. The reader recovers those fields in memory and rejects truncated pixel data.
 
+Mixed series keep reference images in a separate Original-view stack. The reader supports unsigned 8-bit RGB with interleaved or planar channels. Unsupported color formats remain selectable and report a per-image error. Reference images are excluded from reconstruction and comparison.
+
 ### Viewing and reconstruction
 
 A stack can open in Original view even when its geometry is unsuitable for MPR or 3D. Reconstruction requires at least two slices with patient positions, consistent orientations and pixel spacing, and regularly spaced positions. A regular gantry tilt is supported. The decoded volume is limited to 768 MiB of voxel data and must fit the GPU’s 3D texture dimensions.

@@ -38,9 +38,19 @@ struct ExamView {
     displayed_index: Option<usize>,
     frame: Option<Arc<GrayFrame>>,
     texture: Option<GrayTexture>,
+    color: Option<egui::TextureHandle>,
     window: Option<Window>,
     inverted: bool,
     scroll: f32,
+}
+
+impl ExamView {
+    fn clear_image(&mut self) {
+        self.displayed_index = None;
+        self.color = None;
+        self.texture = None;
+        self.frame = None;
+    }
 }
 
 enum Content {
@@ -340,7 +350,15 @@ impl Viewer {
                     }));
                 }
                 Event::Exam(catalog) => {
-                    let selection = Selection::default();
+                    let selection = catalog.studies[0]
+                        .series
+                        .iter()
+                        .position(|s| !s.stacks[0].is_reference)
+                        .map(|series| Selection {
+                            series,
+                            ..Default::default()
+                        })
+                        .unwrap_or_default();
                     self.content = Content::Exam(Box::new(ExamView {
                         catalog,
                         selection,
@@ -348,6 +366,7 @@ impl Viewer {
                         displayed_index: None,
                         frame: None,
                         texture: None,
+                        color: None,
                         window: None,
                         inverted: false,
                         scroll: 0.0,
@@ -393,10 +412,20 @@ impl Viewer {
                 } if ticket == self.ticket => {
                     self.loading = false;
                     if let Content::Exam(exam) = &mut self.content {
+                        exam.selection = selection;
+                        exam.index = index;
+                        exam.clear_image();
+                        let data = match data {
+                            crate::dicom::DisplayFrame::Color(image) => {
+                                exam.color = Some(render::texture(ctx, "DICOM RGB", &image));
+                                exam.displayed_index = Some(index);
+                                exam.window = None;
+                                continue;
+                            }
+                            crate::dicom::DisplayFrame::Gray(frame) => frame,
+                        };
                         match self.gpu.upload(&data) {
                             Ok(texture) => {
-                                exam.selection = selection;
-                                exam.index = index;
                                 exam.displayed_index = Some(index);
                                 if exam.window.is_none()
                                     || (exam
@@ -438,6 +467,19 @@ impl Viewer {
                         slide.thumbnails.insert(name, texture);
                     }
                 }
+                Event::FrameFailure {
+                    selection,
+                    index,
+                    error,
+                } if ticket == self.ticket => {
+                    if let Content::Exam(exam) = &mut self.content {
+                        exam.selection = selection;
+                        exam.index = index;
+                        exam.clear_image();
+                    }
+                    self.loading = false;
+                    self.error = Some(error);
+                }
                 Event::Failure(error) if ticket == self.ticket => {
                     self.loading = false;
                     self.error = Some(error);
@@ -453,10 +495,8 @@ impl Viewer {
             return;
         };
         if reset {
-            exam.frame = None;
-            exam.texture = None;
+            exam.clear_image();
             exam.window = None;
-            exam.displayed_index = None;
             exam.inverted = false;
             exam.scroll = 0.0;
             self.camera.auto_fit = true;
@@ -469,7 +509,7 @@ impl Viewer {
         self.ticket = self.worker.plan(Plan::Frame {
             selection,
             index,
-            first_available: reset,
+            first_available: reset && !selection.stack(&exam.catalog).is_reference,
         });
         self.error = None;
         self.loading = true;
@@ -719,11 +759,20 @@ impl Viewer {
                         theme::toolbar_divider(ui, p);
                         ui.add_space(2.0);
                         let can_recon = Desk::can_reconstruct(&exam.catalog, exam.selection);
-                        let reason = (!can_recon).then(|| {
-                            lang.text(
-                                "当前检查无可三维重建的序列",
-                                "No reconstructable series in this study",
-                            )
+                        let reference_hint =
+                            exam.selection.stack(&exam.catalog).is_reference.then(|| {
+                                lang.text(
+                                    "参考图仅供二维浏览",
+                                    "Reference images open in the original view",
+                                )
+                            });
+                        let reason = reference_hint.or_else(|| {
+                            (!can_recon).then(|| {
+                                lang.text(
+                                    "当前检查无可三维重建的序列",
+                                    "No reconstructable series in this study",
+                                )
+                            })
                         });
                         let selected = match self.desk.as_ref().filter(|_| self.desk_open) {
                             None => 0,
@@ -738,11 +787,13 @@ impl Viewer {
                             (lang.text("三平面", "MPR"), reason),
                             (
                                 lang.text("对照", "Compare"),
-                                (!Desk::can_compare(&exam.catalog, exam.selection)).then(|| {
-                                    lang.text(
-                                        "当前检查只有一幅影像，无法对照",
-                                        "Comparison requires at least two images in this study",
-                                    )
+                                reference_hint.or_else(|| {
+                                    (!Desk::can_compare(&exam.catalog, exam.selection)).then(|| {
+                                        lang.text(
+                                            "对照需要至少两幅可用的灰阶影像",
+                                            "Comparison requires at least two grayscale images",
+                                        )
+                                    })
                                 }),
                             ),
                             (lang.text("三维", "3D"), reason),
@@ -1263,7 +1314,10 @@ impl Viewer {
                                             {
                                                 selected = Some(choice);
                                             }
-                                            if same_series && series.stacks.len() > 1 {
+                                            if same_series
+                                                && (series.stacks.len() > 1
+                                                    || series.stacks[0].is_reference)
+                                            {
                                                 ui.indent(&series.uid, |ui| {
                                                     ui.spacing_mut().item_spacing.y = 3.0;
                                                     for (st, stack) in
@@ -1298,12 +1352,25 @@ impl Viewer {
                                     &exam.catalog.studies[active.study].series[active.series];
                                 let stack = active.stack(&exam.catalog);
                                 theme::section_divider(ui, p);
-                                theme::kv_wrapped(
-                                    ui,
-                                    p,
-                                    lang.text("层序", "Slice order"),
-                                    stack.sort.get(lang),
-                                );
+                                if stack.is_reference {
+                                    if let Some(error) = &self.error {
+                                        ui.colored_label(p.error_text, lang.diagnostic(error));
+                                    } else if exam.color.is_some() {
+                                        theme::kv_wrapped(
+                                            ui,
+                                            p,
+                                            lang.text("像素格式", "Pixel format"),
+                                            "RGB · 8 bit",
+                                        );
+                                    }
+                                } else {
+                                    theme::kv_wrapped(
+                                        ui,
+                                        p,
+                                        lang.text("层序", "Slice order"),
+                                        stack.sort.get(lang),
+                                    );
+                                }
                                 ui.add_space(2.0);
                                 egui::CollapsingHeader::new(
                                     RichText::new(lang.text("传输语法 UID", "Transfer Syntax UID"))
@@ -1691,12 +1758,13 @@ impl Viewer {
                             Some([base.width.into(), base.height.into()])
                         }
                     }
-                    Content::Exam(exam) => exam.frame.as_ref().map(|frame| {
+                    Content::Exam(exam) => exam.displayed_index.map(|index| {
+                        let [w,h] = exam.selection.stack(&exam.catalog).frames[index].size;
                         let factor = exam
                             .displayed_index
                             .and_then(|i| exam.selection.stack(&exam.catalog).frames[i].spacing)
                             .map_or(1.0, |[row, col]| (row / col).clamp(0.01, 100.0));
-                        [frame.width.into(), f64::from(frame.height) * factor]
+                        [w.into(), f64::from(h) * factor]
                     }),
                     Content::Empty => None,
                 };
@@ -1708,7 +1776,7 @@ impl Viewer {
                 let ready = match &self.content {
                     Content::Raster(_) => true,
                     Content::Slide(s) => s.associated_name.is_none() || s.associated.is_some(),
-                    Content::Exam(e) => e.frame.is_some(),
+                    Content::Exam(e) => e.displayed_index.is_some(),
                     Content::Empty => false,
                 };
                 let mut actual_size = false;
@@ -1837,6 +1905,9 @@ impl Viewer {
                             } else {
                                 step = wheel_steps(&mut exam.scroll, scroll);
                             }
+                        }
+                        if let (Some([w,h]), Some(color)) = (size, &exam.color) {
+                            render::paint_texture(&painter, color, self.camera.project(rect,[0.,0.,w,h]));
                         }
                         if let (Some([w, h]), Some(frame), Some(texture), Some(window)) =
                             (size, &exam.frame, &exam.texture, &mut exam.window)
@@ -2036,9 +2107,10 @@ impl eframe::App for Viewer {
             .map(|e| self.language.diagnostic(e))
             .unwrap_or_default();
         if error != self.last_error {
-            if !error.is_empty() {
-                self.toast = Some((error.clone(), Instant::now()));
-            }
+            let reference_selected = matches!(&self.content, Content::Exam(exam)
+                if exam.selection.stack(&exam.catalog).is_reference);
+            self.toast =
+                (!error.is_empty() && !reference_selected).then(|| (error.clone(), Instant::now()));
             self.last_error = error;
         }
         let path = ctx.input(|i| {

@@ -16,6 +16,8 @@ Open a file or a DICOM study folder from the **Open** menu, or drop it onto the 
 | Grayscale DICOM | Open one file or a folder to scan it recursively. Select a series, phase, or echo in the Info panel. By default, scroll through slices and Shift-scroll to zoom. The status bar lets you swap those actions. Right-drag to adjust window and level. The acquisition plane opens by default. |
 | JPEG, PNG, or static WebP | Hover to inspect pixel coordinates and values. For PNG masks, select binary, class, or instance mode. Grayscale and indexed masks preserve the original sample IDs. In Aura RGB instance mode, the ID is `R * 256 + G` and the class is `B`. |
 
+Mixed DICOM series open on their slices. Select **Reference images** in the sidebar to view, pan, and zoom unsigned 8-bit RGB captures. Reference images are excluded from reconstruction and comparison.
+
 For slides, raster images, and original DICOM frames, use **Fit** in the floating zoom bar, double-click the canvas, or press **F** to fit the image. Select **1:1** in the zoom bar to show the image at native pixel size. Raster files and individual DICOM frames are limited to 16,777,216 pixels. DICOM objects are limited to 384 MiB. See [format coverage and known issues](docs/compatibility.md) for tested formats.
 
 ### CT and MR review

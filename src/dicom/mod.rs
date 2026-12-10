@@ -18,7 +18,7 @@ use std::{
     sync::Arc,
 };
 
-pub use pixels::{Decoder, GrayFrame, VoiFunction, Window};
+pub use pixels::{Decoder, DisplayFrame, GrayFrame, VoiFunction, Window};
 
 const IMPLICIT_LE: &str = "1.2.840.10008.1.2";
 const EXPLICIT_LE: &str = "1.2.840.10008.1.2.1";
@@ -170,7 +170,7 @@ pub struct Geometry {
 
 #[derive(Clone, Debug)]
 pub struct FrameRef {
-    path: Arc<PathBuf>,
+    pub(super) path: Arc<PathBuf>,
     pub frame: u32,
     pub size: [u32; 2],
     pub syntax: Arc<str>,
@@ -188,6 +188,7 @@ pub struct FrameRef {
 
 #[derive(Debug)]
 pub struct Stack {
+    pub is_reference: bool,
     pub phase: Option<i32>,
     pub contrasts: Vec<(Text, String)>,
     pub label: Text,
@@ -197,6 +198,9 @@ pub struct Stack {
 
 impl Stack {
     pub fn is_spatial(&self) -> bool {
+        if self.is_reference {
+            return false;
+        }
         if let Some(first) = self.frames.first().and_then(|f| f.geometry) {
             if self.frames.iter().any(|f| {
                 f.geometry.is_some_and(|g| {
@@ -250,7 +254,7 @@ struct Header {
     series_name: Text,
     instance_uid: String,
     modality: Arc<str>,
-    groups: BTreeMap<Vec<(Text, String)>, Vec<FrameRef>>,
+    groups: Groups,
 }
 
 pub fn catalog(path: &Path, cancelled: impl Fn() -> bool) -> Result<Catalog> {
@@ -380,7 +384,7 @@ pub fn catalog(path: &Path, cancelled: impl Fn() -> bool) -> Result<Catalog> {
     })
 }
 
-type Groups = BTreeMap<Vec<(Text, String)>, Vec<FrameRef>>;
+type Groups = BTreeMap<(bool, Vec<(Text, String)>), Vec<FrameRef>>;
 
 struct StudyBuilder {
     label: Text,
@@ -397,13 +401,21 @@ struct SeriesBuilder {
 impl SeriesBuilder {
     fn finish(self, uid: String) -> Series {
         let mut syntaxes = BTreeSet::new();
+        let has_references = self.groups.keys().any(|(reference, _)| *reference);
         let stacks = self
             .groups
             .into_iter()
-            .map(|(key, mut frames)| {
+            .map(|((is_reference, key), mut frames)| {
                 syntaxes.extend(frames.iter().map(|frame| frame.syntax.clone()));
                 let sort = sort_stack(&mut frames);
-                let label = if key.is_empty() {
+                let label = if is_reference {
+                    Text::pair("参考图", "Reference images")
+                } else if has_references && key.is_empty() {
+                    Text::pair(
+                        format!("{} 切片", self.modality),
+                        format!("{} slices", self.modality),
+                    )
+                } else if key.is_empty() {
                     Text::pair("原始采集", "Original acquisition")
                 } else {
                     Text::compose(|lang| {
@@ -416,6 +428,7 @@ impl SeriesBuilder {
                 let (phase, contrasts): (Vec<_>, Vec<_>) =
                     key.into_iter().partition(|(k, _)| k == &phase_label());
                 Stack {
+                    is_reference,
                     phase: phase.first().and_then(|(_, value)| value.parse().ok()),
                     contrasts,
                     label,
@@ -494,6 +507,20 @@ fn read_header(path: &Path) -> Result<Header> {
         (h < 24 && m < 60 && (0.0..61.0).contains(&seconds))
             .then_some(f64::from(h) * 3600.0 + f64::from(m) * 60.0 + seconds)
     });
+    use dicom_dictionary_std::uids::*;
+    let sop = text(&obj, t::SOP_CLASS_UID);
+    let capture = matches!(
+        sop.as_deref()
+            .unwrap_or(obj.meta().media_storage_sop_class_uid()),
+        SECONDARY_CAPTURE_IMAGE_STORAGE
+            | MULTI_FRAME_SINGLE_BIT_SECONDARY_CAPTURE_IMAGE_STORAGE
+            | MULTI_FRAME_GRAYSCALE_BYTE_SECONDARY_CAPTURE_IMAGE_STORAGE
+            | MULTI_FRAME_GRAYSCALE_WORD_SECONDARY_CAPTURE_IMAGE_STORAGE
+            | MULTI_FRAME_TRUE_COLOR_SECONDARY_CAPTURE_IMAGE_STORAGE
+    );
+    let color = integer(&obj, t::SAMPLES_PER_PIXEL).is_some_and(|n| n > 1)
+        || text(&obj, t::PHOTOMETRIC_INTERPRETATION)
+            .is_some_and(|pi| !matches!(pi.as_str(), "MONOCHROME1" | "MONOCHROME2"));
     let mut groups: Groups = BTreeMap::new();
     for frame in 0..count as u32 {
         let per = per_frames.get(frame as usize);
@@ -520,23 +547,31 @@ fn read_header(path: &Path) -> Result<Header> {
             .or_else(|| numbers::<2>(&obj, t::IMAGER_PIXEL_SPACING))
             .or_else(|| numbers::<2>(&obj, t::PIXEL_ASPECT_RATIO))
             .filter(|v| v.iter().all(|n| *n > 0.0));
-        let selectors = frame_selectors(&obj, shared, per, contents, &pointers, &dimensions);
-        groups.entry(selectors).or_default().push(FrameRef {
-            path: path.clone(),
-            frame,
-            syntax: syntax.clone(),
-            modality: modality.clone(),
-            instance,
-            stack_position: contents.and_then(|c| integer(c, t::IN_STACK_POSITION_NUMBER)),
-            dimensions,
-            geometry,
-            size: size.map(|n| n as u32),
-            reference: reference.clone(),
-            acquisition_time,
-            patient_spacing,
-            spacing,
-            orientation: None,
-        });
+        let is_reference = color || (capture && geometry.is_none());
+        let selectors = if is_reference {
+            Vec::new()
+        } else {
+            frame_selectors(&obj, shared, per, contents, &pointers, &dimensions)
+        };
+        groups
+            .entry((is_reference, selectors))
+            .or_default()
+            .push(FrameRef {
+                path: path.clone(),
+                frame,
+                syntax: syntax.clone(),
+                modality: modality.clone(),
+                instance,
+                stack_position: contents.and_then(|c| integer(c, t::IN_STACK_POSITION_NUMBER)),
+                dimensions,
+                geometry,
+                size: size.map(|n| n as u32),
+                reference: reference.clone(),
+                acquisition_time,
+                patient_spacing,
+                spacing,
+                orientation: None,
+            });
     }
     Ok(Header {
         series_number: integer(&obj, t::SERIES_NUMBER),

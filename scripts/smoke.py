@@ -40,6 +40,12 @@ def main():
     run(exe, root / "indexed.png", ["RGBA [17, 17, 17, 255]", "value 3", "Pixel type: Indexed", "Sample depth: 2 bit", "Palette entries: 4", "Distinct values: 3"])
     run(exe, root / "packed.png", ["center (5, 1)", "value 1", "Sample depth: 1 bit", "Sample range: 0 – 1"])
     run(exe, root / "ct-series", ["frame 1/3", "[-1792.0, -258.0] HU", "frame 2/3", "[-1592.0, -58.0] HU", "frame 3/3", "[-1392.0, 142.0] HU"])
+    run(exe, root / "mixed-series", [
+        "CT 切片", "frame 1/2", "[1.0, 1.0]", "空间投影", "frame 2/2", "[2.0, 2.0]",
+        "参考图", "frame 1/2", "RGB 8 bit", "[11, 24, 39, 255]",
+        "参考图", "frame 2/2", "RGB 8 bit", "[11, 24, 39, 255]",
+    ])
+    run(exe, root / "unsupported-color.dcm", ["暂不支持此像素格式", "YBR_FULL"], success=False)
     run(exe, root / "mr-enhanced.dcm", ["时相 1", "frame 1/4", "[108.0, 108.0]", "时相 2", "frame 1/4", "[409.0, 409.0]", "frame 4/4", "[415.0, 415.0]"])
     run(exe, root / "dx-zero-vr", ["DX", "32 × 32", "12 bits", "[0.0, 1023.0]"])
     run(exe, root / "dx-zero-vr-truncated.dcm", ["DICOM 元数据兼容读取失败"], success=False)

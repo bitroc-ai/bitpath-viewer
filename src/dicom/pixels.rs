@@ -52,6 +52,21 @@ impl GrayFrame {
     }
 }
 
+#[derive(Clone, Debug)]
+pub enum DisplayFrame {
+    Gray(Arc<GrayFrame>),
+    Color(Arc<image::RgbaImage>),
+}
+
+impl DisplayFrame {
+    pub fn byte_len(&self) -> usize {
+        match self {
+            Self::Gray(frame) => frame.byte_len(),
+            Self::Color(image) => image.len(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Decoder {
     object: Option<(Arc<PathBuf>, DefaultDicomObject)>,
@@ -59,6 +74,26 @@ pub struct Decoder {
 
 impl Decoder {
     pub fn decode(&mut self, frame: &FrameRef) -> Result<GrayFrame> {
+        let object = self.object(frame)?;
+        decode_frame(object, frame).with_context(|| frame_context(frame))
+    }
+
+    pub fn display(&mut self, frame: &FrameRef) -> Result<DisplayFrame> {
+        let object = self.object(frame)?;
+        let pi = text(object, t::PHOTOMETRIC_INTERPRETATION).unwrap_or_default();
+        if integer(object, t::SAMPLES_PER_PIXEL) == Some(1)
+            && matches!(pi.as_str(), "MONOCHROME1" | "MONOCHROME2")
+        {
+            return decode_frame(object, frame)
+                .map(|f| DisplayFrame::Gray(Arc::new(f)))
+                .with_context(|| frame_context(frame));
+        }
+        decode_color(object, frame, &pi)
+            .map(|f| DisplayFrame::Color(Arc::new(f)))
+            .with_context(|| frame_context(frame))
+    }
+
+    fn object(&mut self, frame: &FrameRef) -> Result<&DefaultDicomObject> {
         let syntax = frame.syntax.as_ref();
         ensure!(
             can_decode(syntax),
@@ -82,17 +117,69 @@ impl Decoder {
             );
             self.object = Some((frame.path.clone(), open(&frame.path, false)?));
         }
-        let object = &self.object.as_ref().unwrap().1;
-        decode_frame(object, frame).with_context(|| {
-            Text::pair(
-                format!("解码第 {} 帧（传输语法 {syntax}）", frame.frame + 1),
-                format!(
-                    "Couldn’t decode frame {} (transfer syntax {syntax})",
-                    frame.frame + 1
-                ),
-            )
-        })
+        Ok(&self.object.as_ref().unwrap().1)
     }
+}
+
+fn frame_context(frame: &FrameRef) -> Text {
+    let n = frame.frame + 1;
+    let syntax = &frame.syntax;
+    Text::pair(
+        format!("解码第 {n} 帧（传输语法 {syntax}）"),
+        format!("Couldn’t decode frame {n} (transfer syntax {syntax})"),
+    )
+}
+
+fn decode_color(obj: &DefaultDicomObject, frame: &FrameRef, pi: &str) -> Result<image::RgbaImage> {
+    let [w, h] = frame.size;
+    ensure!(
+        u64::from(w) * u64::from(h) <= MAX_PIXELS as u64,
+        Text::pair(
+            "DICOM 帧尺寸超出解码预算",
+            "DICOM frame exceeds the decoder’s size limit"
+        )
+    );
+    let bits = integer(obj, t::BITS_ALLOCATED).unwrap_or(0);
+    ensure!(
+        pi == "RGB"
+            && integer(obj, t::SAMPLES_PER_PIXEL) == Some(3)
+            && bits == 8
+            && integer(obj, t::BITS_STORED) == Some(8)
+            && integer(obj, t::HIGH_BIT) == Some(7)
+            && integer(obj, t::PIXEL_REPRESENTATION) == Some(0)
+            && matches!(integer(obj, t::PLANAR_CONFIGURATION), Some(0 | 1)),
+        Text::pair(
+            format!("暂不支持此像素格式（{pi}，{bits} bit）"),
+            format!("Unsupported pixel format ({pi}, {bits} bit)")
+        )
+    );
+    let decoded = obj.decode_pixel_data_frame(frame.frame)?;
+    ensure!(
+        matches!(
+            decoded.photometric_interpretation(),
+            PhotometricInterpretation::Rgb
+        ) && decoded.bits_allocated() == 8
+            && decoded.samples_per_pixel() == 3,
+        Text::pair(
+            "解码后的 RGB 像素格式与头部不符",
+            "Decoded RGB layout differs from the DICOM header"
+        )
+    );
+    let bytes = decoded.frame_data(0)?;
+    let n = (w * h) as usize;
+    ensure!(
+        bytes.len() == 3 * n,
+        Text::pair("RGB 像素长度不符", "Unexpected RGB pixel length")
+    );
+    let planar = decoded.planar_configuration() == dicom_pixeldata::PlanarConfiguration::PixelFirst;
+    Ok(image::RgbaImage::from_fn(w, h, |x, y| {
+        let i = (y * w + x) as usize;
+        if planar {
+            image::Rgba([bytes[i], bytes[n + i], bytes[2 * n + i], 255])
+        } else {
+            image::Rgba([bytes[3 * i], bytes[3 * i + 1], bytes[3 * i + 2], 255])
+        }
+    }))
 }
 
 fn decode_frame(obj: &DefaultDicomObject, frame: &FrameRef) -> Result<GrayFrame> {

@@ -13,7 +13,7 @@ from pydicom.tag import Tag
 from pydicom.uid import (
     ComputedRadiographyImageStorage, CTImageStorage, EnhancedMRImageStorage,
     ExplicitVRLittleEndian, ImplicitVRLittleEndian, JPEGBaseline8Bit,
-    JPEG2000, generate_uid,
+    JPEG2000, SecondaryCaptureImageStorage, generate_uid,
 )
 import tifffile
 
@@ -75,6 +75,34 @@ def write_ct(out):
             d.preamble = b"II*\0" + b"\0" * 124
         save(d, out / filename)
     (out / "notes.txt").write_text("This file should be ignored.\n")
+
+
+def write_mixed_series(out):
+    out.mkdir(exist_ok=True)
+    study, series = generate_uid(), generate_uid()
+    for i in (1, 2):
+        d = dicom(CTImageStorage, "CT", study, series)
+        d.InstanceNumber = 10 - i
+        d.ImageType = ["DERIVED", "SECONDARY", "MPR"]
+        d.ImageOrientationPatient = [1, 0, 0, 0, 1, 0]
+        d.ImagePositionPatient = [0, 0, i]
+        add_pixels(d, np.full((2, 3), i, dtype="<i2"))
+        save(d, out / f"ct-{i}")
+    for planar in (0, 1):
+        d = dicom(SecondaryCaptureImageStorage, "CT", study, series)
+        d.InstanceNumber = planar + 1
+        d.PhotometricInterpretation = "RGB"
+        d.SamplesPerPixel = 3
+        d.PlanarConfiguration = planar
+        d.Rows, d.Columns = 1, 3
+        d.BitsAllocated = d.BitsStored = 8
+        d.HighBit = 7
+        d.PixelRepresentation = 0
+        pixels = np.array([[11, 24, 39], [72, 80, 99], [110, 120, 130]], dtype=np.uint8)
+        d.PixelData = (pixels.T if planar else pixels).tobytes()
+        save(d, out / f"capture-{planar}")
+    d.PhotometricInterpretation = "YBR_FULL"
+    save(d, out.parent / "unsupported-color.dcm")
 
 
 def write_dx(out):
@@ -242,6 +270,7 @@ def main():
     out = args.directory
     out.mkdir(parents=True, exist_ok=True)
     write_ct(out / "ct-series")
+    write_mixed_series(out / "mixed-series")
     write_rasters(out)
     write_dx(out)
     write_zero_vr(out)
