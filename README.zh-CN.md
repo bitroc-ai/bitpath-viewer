@@ -20,7 +20,11 @@ BitPath Viewer 是一款适用于 macOS 和 Windows 的只读桌面影像查看�
 
 含参考图的混合 DICOM 序列会在信息面板中分组。打开序列后默认浏览断层切片，点击「参考图」可单独查看、平移和缩放。支持 8 位 RGB 参考图；参考图不参与三平面、三维和空间对照。
 
-浏览切片、普通图片或 DICOM 原片时，点击浮动缩放栏中的 **适应**、双击画布或按 **F** 可使图像适应窗口。点击缩放栏中的 **1:1** 可按原图像素显示。普通图片和单帧 DICOM 的上限均为 16,777,216 像素，单个 DICOM 对象的上限为 384 MiB。已测试的格式见[兼容性记录（英文）](docs/compatibility.md)。
+浏览切片、普通图片或 DICOM 原片时，点击浮动缩放栏中的 **适应**、双击画布或按 **F** 可使图像适应窗口。点击缩放栏中的 **1:1** 可按原图像素显示。单帧 DICOM 的上限为 16,777,216 像素，单个 DICOM 对象的上限为 384 MiB。
+
+**大图浏览**　JPEG、PNG 和 WebP 超过 16,777,216 像素时先显示预览。放大、悬停取色或切换掩膜模式时，程序按需读取原图。内存中的原图最多支持 67,108,864 像素，解码样本上限为 256 MiB。
+
+更大的非交错 8 位 RGB 或 RGBA PNG 可通过临时文件查看原图细节和像素值，最多支持 268,435,456 像素。临时文件最多占用 1 GiB，切换或关闭图片后释放。掩膜需要内存中的原图。状态栏显示 **仅预览** 时，无法使用 1:1、精确取色或掩膜。各格式的限制见[兼容性记录（英文）](docs/compatibility.md#large-images)。
 
 ### CT 和 MR 阅片
 
@@ -80,6 +84,7 @@ cargo run --locked -- --inspect assets/bitpath.png
 | 切片读取、金字塔层级、图块 | [src/wsi/](src/wsi/) 包含 OpenSlide、TIFF/BigTIFF 和 KFB/SXS 读取器 |
 | DICOM 检查分组、切片顺序、像素解码 | [src/dicom/](src/dicom/) 负责检查目录、帧的空间几何信息和灰阶解码 |
 | PNG 掩膜、像素采样值、图片元数据 | [src/raster.rs](src/raster.rs) 和 [src/raster/metadata.rs](src/raster/metadata.rs) |
+| 大图预览、高清瓦片和临时文件 | [load.rs](src/raster/load.rs)、[canvas.rs](src/raster/canvas.rs) 和 [bands.rs](src/raster/bands.rs) |
 | 界面控件和导航 | [src/app.rs](src/app.rs) 处理 egui 界面，[src/theme.rs](src/theme.rs) 定义主题和控件，[src/navigator.rs](src/navigator.rs) 处理全片导航 |
 | 三平面、序列对照、三维和连续播放 | [src/workstation/](src/workstation/) |
 | WSI 网格和渲染 | [src/grid.rs](src/grid.rs) 实现参考网格，[src/render.rs](src/render.rs) 管理视口和渲染 |
@@ -101,6 +106,6 @@ BitPath Viewer 采用 [MIT 许可证](LICENSE)。随包分发的第三方组件�
 
 ### 第三方组件
 
-安装包包含 [OpenSlide 4.0.1 运行库](https://github.com/openslide/openslide-bin/releases/tag/v4.0.1.2)、许可声明和对应的源码归档。Rust 依赖版本由 [Cargo.lock](Cargo.lock) 锁定。原生组件包括用于 JPEG-LS 的 CharLS、用于 JPEG 2000 的 OpenJPEG，以及负责色彩管理的 Little CMS。
+安装包包含 [OpenSlide 4.0.1 运行库](https://github.com/openslide/openslide-bin/releases/tag/v4.0.1.2)、许可声明和对应的源码归档。Rust 依赖版本由 [Cargo.lock](Cargo.lock) 锁定。原生组件包括用于静态 WebP 大图的 libwebp、用于 JPEG-LS 的 CharLS、用于 JPEG 2000 的 OpenJPEG，以及负责色彩管理的 Little CMS。
 
 BitPath Sans SC 是 Noto Sans CJK SC Regular 的字体子集，按 [SIL 开源字体许可证](assets/OFL-NotoSansCJK.txt) 分发。KFB 文件头和图块的数据布局来自 Bitroc AI 的 `bitpath` 仓库（提交 `b8232f0` 中的 `src-tauri/src/kfb.rs`）。

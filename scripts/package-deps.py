@@ -104,7 +104,7 @@ def stage_rust(target, notices):
             if not file.is_file():
                 continue
             if (file.name != pkg["license_file"]
-                    and not re.match(r"^(licen[cs]e|copying|copyright|notice)([._-]|$)", file.name, re.I)):
+                    and not re.match(r"^(licen[cs]e|copying|copyright|notice|patents)([._-]|$)", file.name, re.I)):
                 continue
             destination = notices / "Rust" / label / file.relative_to(source)
             destination.parent.mkdir(parents=True, exist_ok=True)

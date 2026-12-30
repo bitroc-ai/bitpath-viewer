@@ -2,6 +2,24 @@
 
 The baseline checks below ran on Apple Silicon with macOS 26.5 using the 0.1.0 package. The DX compatibility check used 0.1.1. The [current smoke suite](../scripts/smoke.py) also checks JPEG orientation, WebP alpha, and PNG mask values against generated fixtures.
 
+## Large images
+
+JPEG, PNG and WebP files up to 16,777,216 pixels open directly. Above that threshold the viewer prepares a preview in display orientation, then loads the original on demand. The in-memory original must fit both 67,108,864 pixels and 256 MiB of decoded samples. Codec workspace, mask IDs, preview buffers and textures use additional memory. JPEG and WebP files are also limited to 256 MiB on disk.
+
+| Format | Beyond the in-memory budget |
+| --- | --- |
+| Sequential JPEG | Reduced preview when the decoder supports scaling and the color layout. Progressive JPEGs require the in-memory budget. |
+| Non-interlaced RGB or RGBA PNG, 8 bits per channel | Full detail and exact pixel values via temporary storage. Mask modes require an in-memory original. |
+| Other non-interlaced PNGs | Preview only. Grayscale and indexed masks within budget use the original sample IDs, including packed and 16-bit values. |
+| Static lossy WebP without alpha | Scaled preview only. Lossless or transparent WebP requires the in-memory budget. |
+| Interlaced PNG and animated WebP | Require the in-memory budget. WebP displays its first frame. APNG is unsupported. |
+
+All paths enforce a maximum of 268,435,456 pixels and 1,048,576 pixels per side, subject to codec limits. The temporary PNG file holds 3 bytes per RGB pixel or 4 for RGBA and RGB with a transparency key. It uses up to 1 GiB and is released after the last read when switching images or closing the viewer. If storage fails, the preview remains available and the Info panel shows the cause.
+
+The viewer keeps up to 96 detail tiles of 512 × 512 pixels, or 32 on lower-memory devices. The preview cache uses up to 32 MiB or 12 MiB respectively. **Preview only** disables 1:1 and mask controls. Pixel inspection always reads original data.
+
+Run `bitpath-viewer --inspect-preview FILE` or `--inspect-preview-low FILE` to check the preview up to a long edge of 1,920 or 1,280 pixels. Small images use the direct path. The output reports whether an original was retained during preview generation. Use `--inspect FILE` to explicitly request full resolution and check the center pixel.
+
 ## Whole-slide images
 
 | Format | Sample coverage |

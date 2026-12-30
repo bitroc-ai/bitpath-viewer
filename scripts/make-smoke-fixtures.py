@@ -247,6 +247,16 @@ def write_rasters(out):
     exif = Image.Exif()
     exif[274] = 6
     Image.new("RGB", (3, 2), "white").save(out / "rotated.jpeg", exif=exif)
+    # Just over 2**24 pixels. Only the original contains the exact center marker.
+    with Image.new("RGB", (4200, 4000), (46, 93, 170)) as large:
+        large.paste("white", (1400, 1000, 2800, 3000))
+        large.save(out / "large-rotated.jpg", exif=exif)
+        large.putpixel((2100, 2000), (34, 56, 78))
+        large.save(out / "large.webp", lossless=True, method=0)
+        large.save(out / "large.png", compress_level=1)
+    with Image.new("I;16", (4200, 4000)) as mask:
+        mask.putpixel((2100, 2000), 32769)
+        mask.save(out / "large-mask.png", compress_level=1)
     rgba = Image.new("RGBA", (3, 1), (1, 2, 3, 128))
     rgba.save(out / "rgba.webp", lossless=True)
     rgba.save(out / "rgba.png")

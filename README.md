@@ -18,7 +18,11 @@ Open a file or a DICOM study folder from the **Open** menu, or drop it onto the 
 
 Mixed DICOM series open on their slices. Select **Reference images** in the sidebar to view, pan, and zoom unsigned 8-bit RGB captures. Reference images are excluded from reconstruction and comparison.
 
-For slides, raster images, and original DICOM frames, use **Fit** in the floating zoom bar, double-click the canvas, or press **F** to fit the image. Select **1:1** in the zoom bar to show the image at native pixel size. Raster files and individual DICOM frames are limited to 16,777,216 pixels. DICOM objects are limited to 384 MiB. See [format coverage and known issues](docs/compatibility.md) for tested formats.
+For slides, raster images, and original DICOM frames, use **Fit** in the floating zoom bar, double-click the canvas, or press **F** to fit the image. Select **1:1** in the zoom bar to show the image at native pixel size. Individual DICOM frames are limited to 16,777,216 pixels. DICOM objects are limited to 384 MiB.
+
+**Large images** open with a preview above 16,777,216 pixels. Zoom in, pause the pointer over a pixel, or select a mask mode to load the original as needed. JPEG, PNG and WebP originals can use up to 67,108,864 pixels and 256 MiB of decoded samples in memory.
+
+Larger non-interlaced 8-bit RGB or RGBA PNGs support full detail and pixel inspection up to 268,435,456 pixels using a temporary file. This file uses up to 1 GiB and is released when you switch or close images. Mask modes require an in-memory original. **Preview only** in the status bar means 1:1, exact pixel values and masks are unavailable. See [format-specific limits and coverage](docs/compatibility.md#large-images).
 
 ### CT and MR review
 
@@ -74,6 +78,7 @@ Start with [src/source.rs](src/source.rs). Both the desktop app and `--inspect` 
 | A slide reader, pyramid level, or tile | [src/wsi/](src/wsi/) — OpenSlide, TIFF/BigTIFF, and KFB/SXS readers |
 | Study grouping, slice order, or pixel decoding | [src/dicom/](src/dicom/) — study catalog, frame geometry, and grayscale decoding |
 | PNG masks, sample values, or image metadata | [src/raster.rs](src/raster.rs) and [src/raster/metadata.rs](src/raster/metadata.rs) |
+| Large previews, detail tiles, or temporary storage | [load.rs](src/raster/load.rs), [canvas.rs](src/raster/canvas.rs), and [bands.rs](src/raster/bands.rs) |
 | Interface controls and navigation | [src/app.rs](src/app.rs) for the egui interface, [src/theme.rs](src/theme.rs) for themes and controls, and [src/navigator.rs](src/navigator.rs) for the slide overview |
 | MPR, linked comparison, 3D, or Cine | [src/workstation/](src/workstation/) |
 | WSI grid or rendering | [src/grid.rs](src/grid.rs) for the reference grid and [src/render.rs](src/render.rs) for the camera and rendering |
@@ -95,6 +100,6 @@ BitPath Viewer is licensed under the [MIT License](LICENSE). Bundled third-party
 
 ### Third-party components
 
-Packages bundle the [OpenSlide 4.0.1 runtime](https://github.com/openslide/openslide-bin/releases/tag/v4.0.1.2), its license notices, and corresponding source archives. Cargo pins the Rust dependencies in [Cargo.lock](Cargo.lock). Native components include CharLS for JPEG-LS, OpenJPEG for JPEG 2000, and Little CMS for color management.
+Packages bundle the [OpenSlide 4.0.1 runtime](https://github.com/openslide/openslide-bin/releases/tag/v4.0.1.2), its license notices, and corresponding source archives. Cargo pins the Rust dependencies in [Cargo.lock](Cargo.lock). Native components include libwebp for large static WebP files, CharLS for JPEG-LS, OpenJPEG for JPEG 2000, and Little CMS for color management.
 
 BitPath Sans SC is a subset of Noto Sans CJK SC Regular distributed under the [SIL Open Font License](assets/OFL-NotoSansCJK.txt). The KFB header and tile layouts come from Bitroc AI’s `bitpath` repository (`src-tauri/src/kfb.rs` at `b8232f0`).

@@ -1,5 +1,5 @@
 use crate::i18n::Text;
-use crate::{dicom, wsi};
+use crate::{dicom, raster, wsi};
 use anyhow::{Context, Result, bail};
 use eframe::egui;
 use image::RgbaImage;
@@ -28,8 +28,9 @@ impl Selection {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Clone)]
 pub enum Plan {
+    RasterDetail(raster::Key),
+    RasterTiles(raster::TileRequest),
     Tiles(Vec<wsi::Tile>),
     Frame {
         selection: Selection,
@@ -41,7 +42,7 @@ pub enum Plan {
 }
 
 enum Document {
-    Raster(crate::raster::Raster),
+    Raster(raster::Source),
     Slide(wsi::Slide),
     Exam(Arc<dicom::Catalog>),
 }
@@ -65,7 +66,7 @@ fn open_document(path: &Path, cancelled: impl Fn() -> bool) -> Result<Document> 
     if let Some(slide) = wsi::Slide::probe(path)? {
         return Ok(Document::Slide(slide));
     }
-    if let Some(image) = crate::raster::open(path)? {
+    if let Some(image) = raster::probe(path)? {
         return Ok(Document::Raster(image));
     }
     dicom::catalog(path, cancelled)
@@ -91,7 +92,9 @@ pub struct Ticket {
 }
 
 pub enum Event {
-    Raster(crate::raster::Raster),
+    Raster(raster::Raster),
+    RasterRows(raster::Strip, raster::Budget),
+    RasterTiles(raster::TileBatch),
     Slide(wsi::Info),
     Exam(Arc<dicom::Catalog>),
     Preview(Result<RgbaImage>),
@@ -176,6 +179,7 @@ fn run(inbox: &Inbox, tx: &mpsc::SyncSender<(Ticket, Event)>, ctx: &egui::Contex
     let mut current_source = 0;
     let mut doc = None;
     let mut frames = FrameCache::default();
+    let mut previews = raster::Cache::default();
     loop {
         let (ticket, path, plan) = {
             let pending = inbox.latest.lock().unwrap();
@@ -229,7 +233,14 @@ fn run(inbox: &Inbox, tx: &mpsc::SyncSender<(Ticket, Event)>, ctx: &egui::Contex
                     }
                     doc = Some(Document::Slide(slide));
                 }
-                Ok(Document::Raster(image)) => send(Event::Raster(image), false),
+                Ok(Document::Raster(source)) => {
+                    let budget = raster::Budget::for_window(ctx);
+                    let result =
+                        source.load(budget, &mut previews, &|| cancelled(false), |strip| {
+                            send(Event::RasterRows(strip, budget), false)
+                        });
+                    send(result.map_or_else(Event::Failure, Event::Raster), false);
+                }
                 Ok(Document::Exam(exam)) => {
                     send(Event::Exam(exam.clone()), false);
                     doc = Some(Document::Exam(exam));
@@ -241,6 +252,14 @@ fn run(inbox: &Inbox, tx: &mpsc::SyncSender<(Ticket, Event)>, ctx: &egui::Contex
             continue;
         }
         match (doc.as_mut(), plan) {
+            (_, Some(Plan::RasterDetail(key))) => {
+                let result = key.detail(&|| cancelled(true));
+                send(result.map_or_else(Event::Failure, Event::Raster), true);
+            }
+            (_, Some(Plan::RasterTiles(request))) => {
+                let result = request.prepare(|| cancelled(true));
+                send(result.map_or_else(Event::Failure, Event::RasterTiles), true);
+            }
             (Some(Document::Slide(slide)), Some(Plan::Tiles(tiles))) => {
                 for tile in tiles {
                     if cancelled(true) {
@@ -447,7 +466,7 @@ pub fn inspect(path: &Path) -> Result<()> {
                 println!("{name}: {}", summary(&slide.associated(name)?));
             }
         }
-        Document::Raster(image) => println!("{}", image.inspect()),
+        Document::Raster(source) => println!("{}", source.full(&|| false)?.inspect()?),
         Document::Exam(exam) => {
             let mut decoder = dicom::Decoder::default();
             let mut failure = None;
@@ -513,6 +532,43 @@ pub fn inspect(path: &Path) -> Result<()> {
 mod worker_tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn switching_images_while_receiving_preview_rows() -> Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        let (width, height) = (4096, 4097);
+        let mut encoder = png::Encoder::new(&file, width, height);
+        encoder.set_depth(png::BitDepth::One);
+        encoder.set_compression(png::Compression::Fastest);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&vec![0; (width / 8 * height) as usize])?;
+        writer.finish()?;
+
+        let ctx = egui::Context::default();
+        let worker = Worker::new(ctx.clone());
+        let first = worker.set_source(Some(file.path().to_owned()));
+        let receive = || worker.events.recv_timeout(Duration::from_secs(10));
+        let (ticket, event) = receive()?;
+        assert!(ticket == first);
+        let Event::RasterRows(strip, budget) = event else {
+            panic!("expected preview rows before the completed image");
+        };
+        let mut view = raster::View::start(&ctx, &strip, budget);
+        view.receive(strip);
+        assert_eq!(view.size(), [f64::from(width), f64::from(height)]);
+
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/bitpath.png");
+        let next = worker.set_source(Some(path));
+        loop {
+            let (ticket, event) = receive()?;
+            if ticket == next {
+                assert!(matches!(event, Event::Raster(_)));
+                return Ok(());
+            }
+            // Already queued rows must keep their original source ticket.
+            assert!(ticket == first);
+        }
+    }
 
     #[test]
     fn closing_invalidates_old_events_and_allows_reopening() {

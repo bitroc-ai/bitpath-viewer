@@ -334,8 +334,27 @@ impl Viewer {
                 continue;
             }
             match event {
-                Event::Raster(image) => {
-                    self.content = Content::Raster(Box::new(crate::raster::View::new(image)));
+                Event::RasterRows(strip, budget) if ticket == self.ticket => {
+                    if !matches!(self.content, Content::Raster(_)) {
+                        self.content = Content::Raster(Box::new(crate::raster::View::start(
+                            ctx, &strip, budget,
+                        )));
+                    }
+                    if let Content::Raster(view) = &mut self.content {
+                        view.receive(strip);
+                    }
+                }
+                Event::RasterTiles(batch) if ticket == self.ticket => {
+                    if let Content::Raster(view) = &mut self.content {
+                        view.tiles(ctx, batch);
+                    }
+                }
+                Event::Raster(image) if ticket == self.ticket => {
+                    if let Content::Raster(view) = &mut self.content {
+                        view.finish(image);
+                    } else {
+                        self.content = Content::Raster(Box::new(crate::raster::View::new(image)));
+                    }
                     self.loading = false;
                 }
                 Event::Slide(info) => {
@@ -482,7 +501,21 @@ impl Viewer {
                 }
                 Event::Failure(error) if ticket == self.ticket => {
                     self.loading = false;
-                    self.error = Some(error);
+                    self.error = Some(match &mut self.content {
+                        Content::Raster(view) if ticket.view != 0 => {
+                            view.detail_failed(error);
+                            anyhow::Error::msg(Text::pair(
+                                "无法加载原图细节，仅显示预览",
+                                "Couldn’t load image details. Showing the preview only.",
+                            ))
+                        }
+                        Content::Raster(_) => {
+                            // A failed initial decode may have sent only part of the preview.
+                            self.content = Content::Empty;
+                            error
+                        }
+                        _ => error,
+                    });
                 }
                 _ => {}
             }
@@ -1052,6 +1085,15 @@ impl Viewer {
                 }
             }
             Content::Raster(view) => {
+                if !self.loading && view.preview_only() {
+                    item(
+                        ui,
+                        &mut first,
+                        lang.text("仅预览", "Preview only").into(),
+                        p.accent_text,
+                        &font,
+                    );
+                }
                 let [w, h] = view.size();
                 if let Some([x, y]) = self
                     .hover
@@ -1060,7 +1102,7 @@ impl Viewer {
                     item(
                         ui,
                         &mut first,
-                        format!("X {x:.0}  Y {y:.0} px"),
+                        format!("X {}  Y {} px", x as u32, y as u32),
                         p.text_secondary,
                         &font,
                     );
@@ -1774,7 +1816,7 @@ impl Viewer {
                     return;
                 }
                 let ready = match &self.content {
-                    Content::Raster(_) => true,
+                    Content::Raster(view) => !view.preview_only(),
                     Content::Slide(s) => s.associated_name.is_none() || s.associated.is_some(),
                     Content::Exam(e) => e.displayed_index.is_some(),
                     Content::Empty => false,
@@ -1845,7 +1887,13 @@ impl Viewer {
                 let mut busy = self.show_loading_indicator();
                 match &mut self.content {
                     Content::Raster(view) => {
-                        view.draw(&painter, &response, &self.camera, rect, lang)
+                        if let Some(plan) = view.draw(&painter, &response, &self.camera, rect, lang) {
+                            if matches!(plan, Plan::RasterDetail(_)) {
+                                self.loading = true;
+                                busy = true;
+                            }
+                            self.ticket = self.worker.plan(plan);
+                        }
                     }
                     Content::Slide(slide) => {
                         if let (Some((image, _)), Some([w, h])) = (&slide.associated, size) {

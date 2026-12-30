@@ -21,11 +21,18 @@ use std::path::PathBuf;
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
-    if first.as_deref().is_some_and(|arg| arg == "--inspect") {
+    if let Some(flag @ ("--inspect" | "--inspect-preview" | "--inspect-preview-low")) =
+        first.as_deref().and_then(|arg| arg.to_str())
+    {
         let path = args
             .next()
-            .ok_or_else(|| anyhow::anyhow!("用法：bitpath-viewer --inspect <路径>"))?;
-        return source::inspect(&PathBuf::from(path));
+            .ok_or_else(|| anyhow::anyhow!("用法：bitpath-viewer {flag} <路径>"))?;
+        let path = PathBuf::from(path);
+        return if flag == "--inspect" {
+            source::inspect(&path)
+        } else {
+            raster::inspect_preview(&path, flag == "--inspect-preview-low")
+        };
     }
 
     let mut setup = egui_wgpu::WgpuSetupCreateNew::default();
